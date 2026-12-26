@@ -1,28 +1,30 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
-  Bookmark,
-  Camera,
+  Bell,
+  BellOff,
   Check,
-  Clock,
+  Code2,
   Copy,
-  Grid3X3,
-  Heart,
-  Lock,
-  Maximize2,
+  ExternalLink,
+  ImagePlus,
+  Link2,
+  Mail,
+  MapPin,
   MessageCircle,
-  Minimize2,
   Pencil,
-  Repeat2,
+  Phone,
+  QrCode,
   Search,
-  Settings,
   Sparkles,
   Trash2,
   UserCheck,
   UserPlus,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
+  AvatarFrameStyle,
   FollowRelation,
   HighlightCollection,
   SocialPost,
@@ -31,37 +33,20 @@ import type {
   UserProfile,
 } from '../types/app';
 import { Avatar } from './Avatar';
-import { AvatarCropperModal } from './AvatarCropperModal';
-import { MentionText } from './MentionText';
+import { VerifiedBadge } from './VerifiedBadge';
+import { getFollowStatus, shouldNotifyFromUser } from '../utils/meshProtocol';
+import { buildDeterministicQrMatrix } from '../utils/profileDirectory';
+import { PAPPO_STATUS_META, compressWallpaperDataUrl } from '../utils/pappoTools';
 import {
-  canEditPost,
-  canViewPrivateProfileContent,
-  getFollowStatus,
-  getPostEditRemainingMs,
-  isPostActive,
-  isStoryActive,
-  isThoughtActive,
-} from '../utils/meshProtocol';
-
-const THOUGHT_EMOJIS = ['✨', '☕️', '🎧', '📷', '💡', '🚀', '🌙', '💬'];
-const THOUGHT_DURATIONS: { label: string; ms: number }[] = [
-  { label: '1h', ms: 1000 * 60 * 60 },
-  { label: '6h', ms: 1000 * 60 * 60 * 6 },
-  { label: '12h', ms: 1000 * 60 * 60 * 12 },
-  { label: '24h', ms: 1000 * 60 * 60 * 24 },
-  { label: '48h', ms: 1000 * 60 * 60 * 48 },
-];
-
-function formatRemainingTime(expiresAt?: number): string | null {
-  if (!expiresAt) return null;
-  const diff = expiresAt - Date.now();
-  if (diff <= 0) return 'Expirado';
-  const hours = Math.floor(diff / (1000 * 60 * 60));
-  if (hours >= 24) return `${Math.ceil(hours / 24)}d restantes`;
-  if (hours >= 1) return `${hours}h restantes`;
-  const mins = Math.max(1, Math.floor(diff / (1000 * 60)));
-  return `${mins}m restantes`;
-}
+  MAX_PROFILE_BIO_LENGTH,
+  PROFILE_ACCENT_SWATCHES,
+  PROFILE_BIO_TEMPLATES,
+  PROFILE_COVER_PRESETS,
+  decodeProfileCodePacket,
+  encodeProfileToCodePacket,
+  normalizeProfileLinks,
+  resolveProfileCoverBackground,
+} from '../utils/profileCode';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -71,1073 +56,927 @@ interface ProfileViewProps {
   stories: StoryItem[];
   highlights: HighlightCollection[];
   followRelations: FollowRelation[];
-  isBlocked?: boolean;
-  isFullscreen?: boolean;
-  likedPostIds?: string[];
+  isBlocked: boolean;
+  likedPostIds: string[];
   isLoadingProfilePosts?: boolean;
-  onToggleFullscreen?: () => void;
+  mutedNotificationUserIds: string[];
+  onToggleNotifyUser: (userId: string) => void;
+  onRemoveFollower: (userId: string) => void;
   onRequestFollow: (targetUserId: string) => void;
   onRespondFollow: (fromUserId: string, accept: boolean) => void;
   onOpenSettings: () => void;
   onOpenSearch: () => void;
-  onUpdateAvatar: (croppedDataUrl: string) => void;
-  onToggleLikePost: (postId: string) => void;
-  onToggleRepost: (postId: string) => void;
-  onEditPost: (postId: string, patch: Partial<SocialPost>) => void;
-  onDeletePost: (postId: string) => void;
+  onUpdateAvatar: (dataUrl: string) => void;
+  onUpdateProfile: (updated: UserProfile) => void;
+  onCreateHighlight?: (hl: Omit<HighlightCollection, 'id'>) => void;
+  onOpenViewer?: (post: SocialPost) => void;
+  onOpenComposer?: (mode: 'media' | 'text' | 'poll' | 'story') => void;
+  onVotePoll?: (postId: string, optionId: string) => void;
+  onToggleSavePost?: (postId: string) => void;
+  onAddComment?: (postId: string, text: string) => void;
+  onToggleLikePost?: (postId: string) => void;
+  onToggleRepost?: (postId: string) => void;
+  onEditPost?: (postId: string, patch: Partial<SocialPost>) => void;
+  onDeletePost?: (postId: string) => void;
   onDeleteStory?: (storyId: string) => void;
-  onUpdateThoughtBubble: (thought: ThoughtBubble | null) => void;
-  onStartPrivateChat: (targetUserId: string) => void;
-  onToggleBlockUser: (targetUserId: string) => void;
+  onMarkStoryViewed?: (storyId: string) => void;
+  onPinStoryToHighlight?: (storyId: string, highlightTitle: string) => void;
+  onReplyToStory?: (authorId: string, replyText: string, story: StoryItem) => void;
+  onUpdateThoughtBubble: (bubble: ThoughtBubble | null) => void;
+  onStartPrivateChat: (userId: string) => void;
+  onToggleBlockUser: (userId: string) => void;
   onOpenProfile: (userId: string) => void;
 }
+
+type ProfileTab = 'about' | 'customize' | 'tools';
+
+const FRAME_OPTIONS: { id: AvatarFrameStyle; label: string }[] = [
+  { id: 'circle', label: 'Círculo' },
+  { id: 'squircle', label: 'Suave' },
+  { id: 'ring-glow', label: 'Destaque' },
+];
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   currentUser,
-  profiles,
-  posts,
-  stories,
-  highlights,
   followRelations,
-  isBlocked = false,
-  isFullscreen = false,
-  likedPostIds = [],
-  isLoadingProfilePosts = false,
-  onToggleFullscreen,
+  isBlocked,
+  mutedNotificationUserIds,
+  onToggleNotifyUser,
   onRequestFollow,
   onRespondFollow,
   onOpenSettings,
   onOpenSearch,
-  onUpdateAvatar,
-  onToggleLikePost,
-  onToggleRepost,
-  onEditPost,
-  onDeletePost,
-  onDeleteStory,
-  onUpdateThoughtBubble,
+  onUpdateProfile,
   onStartPrivateChat,
   onToggleBlockUser,
-  onOpenProfile,
 }) => {
-  const [tab, setTab] = useState<'posts' | 'reposts' | 'saved'>('posts');
-  const [selectedPost, setSelectedPost] = useState<SocialPost | null>(null);
-  const [editingCaption, setEditingCaption] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [storyViewerIndex, setStoryViewerIndex] = useState<number | null>(null);
-  const [confirmDeleteStoryId, setConfirmDeleteStoryId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState(false);
-
-  // Avatar cropper state
-  const [cropSource, setCropSource] = useState<string | null>(null);
-  const avatarInputRef = useRef<HTMLInputElement>(null);
-
-  // Thought bubble editor
-  const [showThoughtEditor, setShowThoughtEditor] = useState(false);
-  const [thoughtText, setThoughtText] = useState(profile.thoughtBubble?.text || '');
-  const [thoughtEmoji, setThoughtEmoji] = useState(profile.thoughtBubble?.emoji || '✨');
-  const [thoughtDuration, setThoughtDuration] = useState(THOUGHT_DURATIONS[3]);
-
   const isSelf = profile.id === currentUser.id;
+  const [activeTab, setActiveTab] = useState<ProfileTab>('about');
+  const [copiedId, setCopiedId] = useState(false);
+  const [copiedHandle, setCopiedHandle] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState('');
+
+  // Inline Cover & Bio editor state (own profile)
+  const [draftBio, setDraftBio] = useState(profile.bio || '');
+  const [draftQuickStatus, setDraftQuickStatus] = useState(profile.quickStatus || '');
+  const [draftStatus, setDraftStatus] = useState<'online' | 'away' | 'busy' | 'offline'>(
+    profile.status || 'online'
+  );
+  const [draftCoverUrl, setDraftCoverUrl] = useState(profile.coverUrl || '');
+  const [draftCoverPreset, setDraftCoverPreset] = useState(profile.coverPreset || 'graphite-mono');
+  const [draftCoverPosY, setDraftCoverPosY] = useState(profile.coverPositionY ?? 50);
+  const [draftAccent, setDraftAccent] = useState(profile.accentColor || '#18181b');
+  const [draftFrame, setDraftFrame] = useState<AvatarFrameStyle>(profile.avatarFrame || 'circle');
+  const [uploadingCover, setUploadingCover] = useState(false);
+
+  // Import code state
+  const [importCode, setImportCode] = useState('');
+  const [importError, setImportError] = useState('');
+  const [importSuccess, setImportSuccess] = useState('');
+
+  const coverFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraftBio(profile.bio || '');
+    setDraftQuickStatus(profile.quickStatus || '');
+    setDraftStatus(profile.status || 'online');
+    setDraftCoverUrl(profile.coverUrl || '');
+    setDraftCoverPreset(profile.coverPreset || 'graphite-mono');
+    setDraftCoverPosY(profile.coverPositionY ?? 50);
+    setDraftAccent(profile.accentColor || '#18181b');
+    setDraftFrame(profile.avatarFrame || 'circle');
+  }, [profile]);
+
+  useEffect(() => {
+    if (!isSelf && activeTab === 'customize') {
+      setActiveTab('about');
+    }
+  }, [isSelf, activeTab]);
+
   const followStatus = getFollowStatus(currentUser.id, profile.id, followRelations);
-  const canView = canViewPrivateProfileContent(currentUser.id, profile, followRelations);
-
-  const activeThought = isThoughtActive(profile.thoughtBubble) ? profile.thoughtBubble : null;
-
-  const activePosts = useMemo(
-    () => posts.filter((p) => isPostActive(p)).sort((a, b) => b.timestamp - a.timestamp),
-    [posts]
+  const incomingRequest = followRelations.find(
+    (r) => r.fromUserId === profile.id && r.toUserId === currentUser.id && r.status === 'pending'
+  );
+  const notifyEnabled = shouldNotifyFromUser(mutedNotificationUserIds, profile.id);
+  const statusInfo = PAPPO_STATUS_META[profile.status || 'online'];
+  const safeLinks = useMemo(() => normalizeProfileLinks(profile.links), [profile.links]);
+  const qrMatrix = useMemo(
+    () => buildDeterministicQrMatrix(`pappo:${profile.appId || profile.id}:${profile.handle}`),
+    [profile.appId, profile.id, profile.handle]
   );
 
-  const userPosts = useMemo(
-    () => activePosts.filter((p) => p.authorId === profile.id),
-    [activePosts, profile.id]
+  const profileCodePacket = useMemo(
+    () => encodeProfileToCodePacket(profile),
+    [profile]
   );
 
-  const repostedPosts = useMemo(
-    () => activePosts.filter((p) => (p.repostedBy || []).includes(profile.id)),
-    [activePosts, profile.id]
-  );
-
-  const savedPosts = useMemo(
-    () => activePosts.filter((p) => p.savedBy.includes(profile.id)),
-    [activePosts, profile.id]
-  );
-
-  const userHighlights = useMemo(
-    () => highlights.filter((h) => h.ownerId === profile.id),
-    [highlights, profile.id]
-  );
-
-  const userActiveStories = useMemo(
+  const activeCover = useMemo(
     () =>
-      stories
-        .filter((s) => s.authorId === profile.id && isStoryActive(s))
-        .sort((a, b) => b.timestamp - a.timestamp),
-    [stories, profile.id]
+      resolveProfileCoverBackground(
+        isSelf && activeTab === 'customize'
+          ? {
+              coverUrl: draftCoverUrl,
+              coverPreset: draftCoverPreset,
+              accentColor: draftAccent,
+            }
+          : profile
+      ),
+    [isSelf, activeTab, draftCoverUrl, draftCoverPreset, draftAccent, profile]
   );
 
-  const followersCount = useMemo(
-    () =>
-      followRelations.filter(
-        (r) => r.toUserId === profile.id && r.status === 'accepted'
-      ).length,
-    [followRelations, profile.id]
-  );
+  const coverPosY = isSelf && activeTab === 'customize' ? draftCoverPosY : profile.coverPositionY ?? 50;
 
-  const followingCount = useMemo(
-    () =>
-      followRelations.filter(
-        (r) => r.fromUserId === profile.id && r.status === 'accepted'
-      ).length,
-    [followRelations, profile.id]
-  );
-
-  const pendingRequests = useMemo(
-    () =>
-      isSelf
-        ? followRelations.filter(
-            (r) => r.toUserId === currentUser.id && r.status === 'pending'
-          )
-        : [],
-    [isSelf, followRelations, currentUser.id]
-  );
-
-  const displayedPosts =
-    tab === 'reposts' ? repostedPosts : tab === 'saved' && isSelf ? savedPosts : userPosts;
-
-  const handleCopyAppId = async () => {
+  const copyText = (val: string, kind: 'id' | 'handle' | 'code') => {
     try {
-      await navigator.clipboard.writeText(profile.appId);
-      setCopiedId(true);
-      window.setTimeout(() => setCopiedId(false), 1800);
+      void navigator.clipboard.writeText(val);
+      if (kind === 'id') {
+        setCopiedId(true);
+        window.setTimeout(() => setCopiedId(false), 1600);
+      } else if (kind === 'handle') {
+        setCopiedHandle(true);
+        window.setTimeout(() => setCopiedHandle(false), 1600);
+      } else {
+        setCopiedCode(true);
+        window.setTimeout(() => setCopiedCode(false), 1600);
+      }
     } catch {
       // ignore
     }
   };
 
-  const handleSaveThought = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = thoughtText.trim();
-    if (!clean) return;
-    const now = Date.now();
-    onUpdateThoughtBubble({
-      text: clean.slice(0, 72),
-      emoji: thoughtEmoji,
-      createdAt: now,
-      expiresAt: now + thoughtDuration.ms,
-      durationLabel: thoughtDuration.label,
-    });
-    setShowThoughtEditor(false);
+  const handleCoverFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingCover(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+        reader.readAsDataURL(file);
+      });
+      const compressed = await compressWallpaperDataUrl(dataUrl, 1280, 0.8);
+      setDraftCoverUrl(compressed);
+      setDraftCoverPosY(50);
+    } catch {
+      // ignore
+    } finally {
+      setUploadingCover(false);
+      e.target.value = '';
+    }
   };
 
-  const liveSelectedPost = selectedPost
-    ? activePosts.find((p) => p.id === selectedPost.id) || selectedPost
-    : null;
+  const handleSaveCustomize = () => {
+    onUpdateProfile({
+      ...profile,
+      bio: draftBio.trim().slice(0, MAX_PROFILE_BIO_LENGTH),
+      quickStatus: draftQuickStatus.trim().slice(0, 80),
+      status: draftStatus,
+      coverUrl: draftCoverUrl,
+      coverPreset: draftCoverPreset,
+      coverPositionY: draftCoverPosY,
+      accentColor: draftAccent,
+      avatarFrame: draftFrame,
+    });
+    setSavedFeedback('Perfil atualizado em tempo real.');
+    window.setTimeout(() => setSavedFeedback(''), 2200);
+  };
+
+  const handleApplyProfileCode = () => {
+    setImportError('');
+    setImportSuccess('');
+    const decoded = decodeProfileCodePacket(importCode);
+    if (!decoded.ok) {
+      setImportError(decoded.error);
+      return;
+    }
+    const p = decoded.payload;
+    onUpdateProfile({
+      ...profile,
+      bio: p.bio,
+      status: p.status,
+      quickStatus: p.quickStatus,
+      accentColor: p.accentColor,
+      avatarFrame: p.avatarFrame || profile.avatarFrame,
+      coverPreset: p.coverPreset || profile.coverPreset,
+      coverPositionY: p.coverPositionY ?? profile.coverPositionY,
+      location: p.location ?? profile.location,
+      email: p.email ?? profile.email,
+      phone: p.phone ?? profile.phone,
+      links: p.links ?? profile.links,
+    });
+    setImportCode('');
+    setImportSuccess(`Código verificado (#${decoded.checksum}) aplicado em tempo real.`);
+    window.setTimeout(() => setImportSuccess(''), 3000);
+  };
 
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-zinc-50 dark:bg-zinc-950 scrollbar-thin">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-28 sm:pb-12 space-y-6">
-        {/* Liquid Glass Profile Card */}
-        <section className="relative rounded-[28px] bg-white/80 dark:bg-zinc-900/75 backdrop-blur-2xl border border-zinc-200/80 dark:border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.06)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.35)] p-5 sm:p-7">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-6">
-            {/* Avatar + Floating Thought Bubble */}
-            <div className="relative flex flex-col items-center sm:items-start shrink-0">
-              {activeThought ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isSelf) {
-                      setThoughtText(activeThought.text);
-                      setThoughtEmoji(activeThought.emoji || '✨');
-                      setShowThoughtEditor(true);
-                    }
-                  }}
-                  className={`mb-2 max-w-[210px] px-3.5 py-2 rounded-2xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-lg text-left transition-transform ${
-                    isSelf ? 'hover:scale-[1.02] cursor-pointer' : 'cursor-default'
-                  }`}
-                >
-                  <p className="text-xs font-medium text-zinc-800 dark:text-zinc-100 leading-snug">
-                    {activeThought.emoji && <span className="mr-1">{activeThought.emoji}</span>}
-                    {activeThought.text}
-                  </p>
-                  <p className="text-[10px] text-zinc-400 font-mono mt-0.5">
-                    {formatRemainingTime(activeThought.expiresAt)}
-                  </p>
-                </button>
-              ) : (
-                isSelf && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setThoughtText('');
-                      setShowThoughtEditor(true);
-                    }}
-                    className="mb-2 px-3 py-1.5 rounded-full bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-blue-500/15 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 flex items-center gap-1.5 border border-zinc-200/80 dark:border-white/10 cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3 h-3 text-blue-500" />
-                    <span>Deixar pensamento</span>
-                  </button>
-                )
-              )}
-
-              <div className="relative group">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (canView && userActiveStories.length > 0) {
-                      setStoryViewerIndex(0);
-                    }
-                  }}
-                  aria-label={
-                    canView && userActiveStories.length > 0
-                      ? 'Ver stories ativos deste perfil'
-                      : 'Foto de perfil'
-                  }
-                  className={canView && userActiveStories.length > 0 ? 'cursor-pointer' : 'cursor-default'}
-                >
-                  <Avatar
-                    src={profile.avatarUrl}
-                    name={profile.name}
-                    size="xl"
-                    hasStory={canView && userActiveStories.length > 0}
-                    storyViewed={false}
-                  />
-                </button>
-                {isSelf && (
-                  <>
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => setCropSource(String(reader.result || ''));
-                        reader.readAsDataURL(file);
-                        e.target.value = '';
-                      }}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => avatarInputRef.current?.click()}
-                      aria-label="Personalizar e encaixar foto de perfil"
-                      title="Trocar e encaixar foto na moldura"
-                      className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white border-2 border-white dark:border-zinc-900 shadow-lg flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Identity & Floating iOS 27 Action Buttons */}
-            <div className="flex-1 min-w-0 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h1 className="font-display text-2xl font-bold tracking-tight flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: profile.accentColor || '#3b82f6' }}
-                    />
-                    <span>{profile.name}</span>
-                    {profile.isPrivate && (
-                      <Lock className="w-4 h-4 text-zinc-400" aria-label="Perfil privado" />
-                    )}
-                  </h1>
-                  <div className="flex flex-wrap items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    <span>@{profile.handle}</span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={handleCopyAppId}
-                      title="Copiar ID exclusivo do usuário"
-                      className="inline-flex items-center gap-1 font-mono text-xs text-zinc-500 dark:text-zinc-400 hover:text-blue-500 transition-colors cursor-pointer"
-                    >
-                      <span>ID: {profile.appId}</span>
-                      {copiedId ? (
-                        <Check className="w-3 h-3 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Floating iOS 27 Glass Action Pills */}
-                <div className="flex flex-wrap items-center gap-2">
-                  {onToggleFullscreen && (
-                    <button
-                      type="button"
-                      onClick={onToggleFullscreen}
-                      aria-label={isFullscreen ? 'Sair da tela cheia' : 'Usar em tela cheia'}
-                      title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-                      className="w-10 h-10 rounded-full bg-white/80 dark:bg-zinc-800/80 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 shadow-sm hover:scale-[1.03] active:scale-95 flex items-center justify-center text-zinc-600 dark:text-zinc-300 transition-all cursor-pointer"
-                    >
-                      {isFullscreen ? (
-                        <Minimize2 className="w-4 h-4" />
-                      ) : (
-                        <Maximize2 className="w-4 h-4" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onOpenSearch}
-                    aria-label="Buscar usuários"
-                    title="Buscar pessoas"
-                    className="w-10 h-10 rounded-full bg-white/80 dark:bg-zinc-800/80 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 shadow-sm hover:scale-[1.03] active:scale-95 flex items-center justify-center text-zinc-600 dark:text-zinc-300 transition-all cursor-pointer"
-                  >
-                    <Search className="w-4 h-4" />
-                  </button>
-
-                  {isSelf ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setThoughtText(activeThought?.text || '');
-                          setShowThoughtEditor(true);
-                        }}
-                        className="min-h-[40px] px-3.5 py-2 rounded-full bg-white/80 dark:bg-zinc-800/80 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 shadow-sm hover:scale-[1.02] active:scale-95 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                        <span>Pensamento</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onOpenSettings}
-                        className="min-h-[40px] px-4 py-2 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 shadow-md hover:opacity-90 active:scale-95 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-                      >
-                        <Settings className="w-3.5 h-3.5" />
-                        <span>Configurar conta</span>
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      {!isBlocked && (
-                        <button
-                          type="button"
-                          onClick={() => onStartPrivateChat(profile.id)}
-                          className="min-h-[40px] px-4 py-2 rounded-full bg-white/80 dark:bg-zinc-800/80 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 shadow-sm hover:scale-[1.02] active:scale-95 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 text-blue-500" />
-                          <span>Mensagem privada</span>
-                        </button>
-                      )}
-                      {!isBlocked && (
-                        followStatus === 'accepted' ? (
-                          <span className="min-h-[40px] px-4 py-2 rounded-full bg-zinc-200/80 dark:bg-zinc-800/80 text-xs font-semibold flex items-center gap-1.5">
-                            <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
-                            <span>Seguindo</span>
-                          </span>
-                        ) : followStatus === 'pending' ? (
-                          <span className="min-h-[40px] px-4 py-2 rounded-full bg-zinc-200/80 dark:bg-zinc-800/80 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                            Solicitado
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onRequestFollow(profile.id)}
-                            className="min-h-[40px] px-4 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-md active:scale-95 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-                          >
-                            <UserPlus className="w-3.5 h-3.5" />
-                            <span>Pedir para seguir</span>
-                          </button>
-                        )
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onToggleBlockUser(profile.id)}
-                        className={`min-h-[40px] px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                          isBlocked
-                            ? 'bg-emerald-600 text-white shadow-md'
-                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 hover:text-rose-500'
-                        }`}
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                        <span>{isBlocked ? 'Desbloquear' : 'Bloquear'}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {profile.bio && (
-                <p className="text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed max-w-xl select-text">
-                  <MentionText
-                    text={profile.bio}
-                    profiles={profiles}
-                    onMentionClick={onOpenProfile}
-                  />
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-5 text-sm pt-1">
-                <span>
-                  <strong className="font-mono">{userPosts.length}</strong>{' '}
-                  <span className="text-zinc-500 dark:text-zinc-400">posts</span>
-                </span>
-                <span>
-                  <strong className="font-mono">{repostedPosts.length}</strong>{' '}
-                  <span className="text-zinc-500 dark:text-zinc-400">republicados</span>
-                </span>
-                <span>
-                  <strong className="font-mono">{followersCount}</strong>{' '}
-                  <span className="text-zinc-500 dark:text-zinc-400">seguidores</span>
-                </span>
-                <span>
-                  <strong className="font-mono">{followingCount}</strong>{' '}
-                  <span className="text-zinc-500 dark:text-zinc-400">seguindo</span>
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Incoming Follow Requests (Only on own profile) */}
-        {isSelf && pendingRequests.length > 0 && (
-          <section className="rounded-3xl bg-white/80 dark:bg-zinc-900/75 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 p-4 space-y-3">
-            <h2 className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              Solicitações para seguir você ({pendingRequests.length})
-            </h2>
-            <div className="space-y-2.5">
-              {pendingRequests.map((req) => {
-                const requester = profiles[req.fromUserId];
-                return (
-                  <div
-                    key={req.fromUserId}
-                    className="flex items-center justify-between gap-3 text-xs"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => requester && onOpenProfile(requester.id)}
-                      className="flex items-center gap-2.5 text-left cursor-pointer"
-                    >
-                      <Avatar
-                        src={requester?.avatarUrl}
-                        name={requester?.name || 'Usuário'}
-                        size="sm"
-                      />
-                      <div>
-                        <p className="font-semibold">{requester?.name || 'Usuário'}</p>
-                        <p className="text-zinc-500">@{requester?.handle || 'usuario'}</p>
-                      </div>
-                    </button>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onRespondFollow(req.fromUserId, false)}
-                        className="px-3.5 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 font-medium cursor-pointer"
-                      >
-                        Recusar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRespondFollow(req.fromUserId, true)}
-                        className="px-3.5 py-1.5 rounded-full bg-blue-600 text-white font-semibold cursor-pointer"
-                      >
-                        Aceitar
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Highlights Strip */}
-        {canView && userHighlights.length > 0 && (
-          <section
-            aria-label="Destaques do perfil"
-            className="flex items-center gap-5 overflow-x-auto pb-1 scrollbar-thin"
-          >
-            {userHighlights.map((hl) => (
-              <div key={hl.id} className="flex flex-col items-center gap-1.5 shrink-0">
-                <div className="w-16 h-16 rounded-full p-[2px] border border-zinc-300 dark:border-zinc-700 overflow-hidden shadow-sm">
-                  {hl.coverUrl ? (
-                    <img
-                      src={hl.coverUrl}
-                      alt={hl.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full rounded-full object-cover"
-                    />
-                  ) : (
-                    <div
-                      style={{ backgroundColor: hl.coverColor }}
-                      className="w-full h-full rounded-full flex items-center justify-center text-white text-xs font-semibold"
-                    >
-                      {hl.title.slice(0, 2).toUpperCase()}
-                    </div>
-                  )}
-                </div>
-                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {hl.title}
-                </span>
-              </div>
-            ))}
-          </section>
-        )}
-
-        {/* Private Lock Gate OR Posts / Reposts / Saved */}
-        {!canView ? (
-          <div className="rounded-[28px] bg-white/80 dark:bg-zinc-900/75 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 p-10 text-center space-y-3">
-            <div className="w-14 h-14 rounded-full bg-zinc-100 dark:bg-zinc-800 mx-auto flex items-center justify-center">
-              <Lock className="w-6 h-6 text-zinc-500" />
-            </div>
-            <h2 className="font-display text-lg font-semibold">Esta conta é privada</h2>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto">
-              Peça permissão para seguir @{profile.handle}. Assim que a solicitação for aceita, todas as publicações, republicados, stories e destaques ficarão liberados.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {/* Floating iOS Segmented Tab Bar */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-white/80 dark:bg-zinc-900/80 backdrop-blur-xl border border-zinc-200/80 dark:border-white/10 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setTab('posts')}
-                className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  tab === 'posts'
-                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 shadow-sm'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
-                }`}
-              >
-                <Grid3X3 className="w-3.5 h-3.5" />
-                <span>Publicações</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('reposts')}
-                className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  tab === 'reposts'
-                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 shadow-sm'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
-                }`}
-              >
-                <Repeat2 className="w-3.5 h-3.5" />
-                <span>Republicados</span>
-              </button>
-              {isSelf && (
-                <button
-                  type="button"
-                  onClick={() => setTab('saved')}
-                  className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    tab === 'saved'
-                      ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 shadow-sm'
-                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
-                  }`}
-                >
-                  <Bookmark className="w-3.5 h-3.5" />
-                  <span>Salvos</span>
-                </button>
-              )}
-            </div>
-
-            {isLoadingProfilePosts && !isSelf && displayedPosts.length === 0 ? (
-              <div className="py-12 text-center text-sm text-zinc-500 dark:text-zinc-400">
-                Carregando publicações deste perfil...
-              </div>
-            ) : displayedPosts.length === 0 ? (
-              <div className="py-12 text-center text-sm text-zinc-500 dark:text-zinc-400">
-                {tab === 'reposts'
-                  ? 'Nenhuma publicação republicada ainda.'
-                  : 'Nenhuma publicação nesta aba ainda.'}
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                {displayedPosts.map((post) => {
-                  const originalAuthor = profiles[post.authorId];
-                  const remaining = formatRemainingTime(post.expiresAt);
-                  return (
-                    <button
-                      key={post.id}
-                      type="button"
-                      onClick={() => setSelectedPost(post)}
-                      className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 group cursor-pointer border border-zinc-200/50 dark:border-white/5"
-                    >
-                      {post.kind === 'media' && post.mediaUrl ? (
-                        post.mediaType === 'video' ? (
-                          <video src={post.mediaUrl} className="w-full h-full object-cover" />
-                        ) : (
-                          <img
-                            src={post.mediaUrl}
-                            alt={post.caption || 'Post'}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                        )
-                      ) : (
-                        <div
-                          className={`w-full h-full bg-gradient-to-br ${
-                            post.textCardBg || 'from-zinc-900 to-slate-800'
-                          } text-white p-3 flex items-center justify-center text-center`}
-                        >
-                          <p className="text-xs font-medium line-clamp-4">{post.caption}</p>
-                        </div>
-                      )}
-
-                      {tab === 'reposts' && originalAuthor && (
-                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] text-white font-medium flex items-center gap-1">
-                          <Repeat2 className="w-2.5 h-2.5" />
-                          <span>@{originalAuthor.handle}</span>
-                        </span>
-                      )}
-
-                      {remaining && (
-                        <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] text-white font-mono flex items-center gap-1">
-                          <Clock className="w-2.5 h-2.5" />
-                          <span>{remaining}</span>
-                        </span>
-                      )}
-
-                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 text-white text-xs font-semibold">
-                        <span className="flex items-center gap-1">
-                          <Heart
-                            className={`w-4 h-4 ${
-                              post.likedBy.includes(currentUser.id) ||
-                              likedPostIds.includes(post.id)
-                                ? 'fill-rose-400 text-rose-400'
-                                : 'fill-white'
-                            }`}
-                          />
-                          {post.likedBy.includes(currentUser.id)
-                            ? post.likedBy.length
-                            : likedPostIds.includes(post.id)
-                            ? post.likedBy.length + 1
-                            : post.likedBy.length}
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Repeat2 className="w-4 h-4" />
-                          {(post.repostedBy || []).length}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Temporary Thought Bubble Modal */}
-      {showThoughtEditor && (
+    <div className="max-w-2xl mx-auto py-3 sm:py-6 px-3 sm:px-6 pb-28 space-y-4">
+      {/* Main Profile Hero Card with Cover */}
+      <section className="rounded-3xl bg-card border border-border overflow-hidden shadow-sm">
+        {/* Cover Banner */}
         <div
-          role="dialog"
-          aria-label="Editar balão de pensamento"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
+          className="relative h-36 sm:h-48 w-full overflow-hidden"
+          style={{ background: activeCover.gradientCss }}
         >
-          <form
-            onSubmit={handleSaveThought}
-            className="w-full max-w-md rounded-[28px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl border border-white/50 dark:border-white/15 shadow-2xl p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold">Balão de pensamento</h3>
-              <button
-                type="button"
-                onClick={() => setShowThoughtEditor(false)}
-                aria-label="Fechar balão de pensamento"
-                className="w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+          {activeCover.imageUrl && (
+            <img
+              src={activeCover.imageUrl}
+              alt={`Capa de ${profile.name}`}
+              className="absolute inset-0 w-full h-full object-cover transition-all duration-200"
+              style={{ objectPosition: `50% ${coverPosY}%` }}
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent pointer-events-none" />
 
-            <div className="flex flex-wrap gap-1.5">
-              {THOUGHT_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => setThoughtEmoji(em)}
-                  className={`w-9 h-9 rounded-full text-base flex items-center justify-center transition-transform cursor-pointer ${
-                    thoughtEmoji === em
-                      ? 'bg-blue-600/20 ring-2 ring-blue-500 scale-110'
-                      : 'bg-zinc-100 dark:bg-zinc-800'
-                  }`}
-                >
-                  {em}
-                </button>
-              ))}
-            </div>
+          {isSelf && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('customize')}
+              className="absolute top-3 right-3 h-8 px-3 rounded-full bg-black/45 hover:bg-black/60 backdrop-blur-md text-white text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{profile.coverUrl ? 'Editar capa' : 'Adicionar capa'}</span>
+            </button>
+          )}
+        </div>
 
-            <div>
-              <label htmlFor="thought-input" className="block text-xs font-medium text-zinc-500 mb-1">
-                O que você está pensando agora? (máx 72 caracteres)
-              </label>
-              <input
-                id="thought-input"
-                type="text"
-                maxLength={72}
-                value={thoughtText}
-                onChange={(e) => setThoughtText(e.target.value)}
-                placeholder="Ex: Ouvindo música e desenhando..."
-                className="w-full min-h-[44px] px-4 py-2 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+        {/* Identity Row */}
+        <div className="px-4 sm:px-7 pb-5 sm:pb-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 -mt-12 sm:-mt-14 relative z-10">
+            <div className="relative shrink-0 self-start">
+              <div className="p-1 rounded-full bg-card shadow-md">
+                <Avatar
+                  src={profile.avatarUrl}
+                  name={profile.name}
+                  size="xl"
+                  frameStyle={isSelf && activeTab === 'customize' ? draftFrame : profile.avatarFrame}
+                  accentColor={isSelf && activeTab === 'customize' ? draftAccent : profile.accentColor}
+                />
+              </div>
+              <span
+                title={statusInfo.label}
+                className={`absolute bottom-2 right-2 h-4 w-4 rounded-full ring-[3px] ring-card ${statusInfo.dot}`}
               />
             </div>
 
-            <div>
-              <p className="text-xs font-medium text-zinc-500 mb-1.5">Duração no perfil</p>
-              <div className="flex flex-wrap gap-1.5">
-                {THOUGHT_DURATIONS.map((dur) => (
+            {/* Primary Actions */}
+            <div className="flex flex-wrap items-center gap-2 sm:pb-1">
+              {isSelf ? (
+                <>
                   <button
-                    key={dur.label}
                     type="button"
-                    onClick={() => setThoughtDuration(dur)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
-                      thoughtDuration.label === dur.label
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    onClick={onOpenSettings}
+                    className="h-9 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Editar perfil</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenSearch}
+                    className="h-9 px-3.5 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Pessoas</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onStartPrivateChat(profile.id)}
+                    className="h-9 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Mensagem</span>
+                  </button>
+
+                  {incomingRequest ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onRespondFollow(profile.id, true)}
+                        className="h-9 px-3.5 rounded-full bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Aceitar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRespondFollow(profile.id, false)}
+                        className="h-9 px-3 rounded-full bg-secondary border border-border text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRequestFollow(profile.id)}
+                      className="h-9 px-3.5 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {followStatus === 'accepted' ? (
+                        <>
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Salvo</span>
+                        </>
+                      ) : followStatus === 'pending' ? (
+                        <span>Pendente</span>
+                      ) : (
+                        <>
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>Adicionar</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleNotifyUser(profile.id)}
+                    aria-label={notifyEnabled ? 'Silenciar notificações' : 'Ativar notificações'}
+                    className="h-9 w-9 rounded-full bg-secondary hover:bg-accent border border-border flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {notifyEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleBlockUser(profile.id)}
+                    aria-label={isBlocked ? 'Desbloquear' : 'Bloquear'}
+                    className={`h-9 w-9 rounded-full border flex items-center justify-center cursor-pointer ${
+                      isBlocked
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-secondary border-border text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10'
                     }`}
                   >
-                    {dur.label}
+                    <Ban className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground truncate">
+                {profile.name}
+              </h1>
+              <VerifiedBadge profile={profile} size="md" />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => copyText(`@${profile.handle}`, 'handle')}
+                className="inline-flex items-center gap-1 font-mono hover:text-foreground transition-colors cursor-pointer"
+              >
+                <span>@{profile.handle}</span>
+                {copiedHandle ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3 h-3 opacity-60" />
+                )}
+              </button>
+              <span aria-hidden="true" className="opacity-40">
+                ·
+              </span>
+              <span>{statusInfo.label}</span>
+              {profile.location && (
+                <>
+                  <span aria-hidden="true" className="opacity-40">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3 h-3 opacity-70" />
+                    <span>{profile.location}</span>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {profile.quickStatus && (
+              <p className="text-[13.5px] font-medium text-foreground/85 pt-1.5">
+                {profile.quickStatus}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Separated Minimalist Tab Navigation */}
+        <div
+          role="tablist"
+          aria-label="Seções do perfil"
+          className="px-4 sm:px-7 border-t border-border/70 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'about'}
+            onClick={() => setActiveTab('about')}
+            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'about'
+                ? 'border-foreground text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Sobre
+          </button>
+          {isSelf && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'customize'}
+              onClick={() => setActiveTab('customize')}
+              className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'customize'
+                  ? 'border-foreground text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Capa & Bio</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tools'}
+            onClick={() => setActiveTab('tools')}
+            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'tools'
+                ? 'border-foreground text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Ferramentas</span>
+          </button>
+        </div>
+      </section>
+
+      {/* TAB 1: SOBRE (Bio + Links + Details) */}
+      {activeTab === 'about' && (
+        <div className="space-y-4">
+          {/* Organized Bio Section */}
+          <section className="rounded-3xl bg-card border border-border p-5 sm:p-6 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Biografia
+              </h2>
+              {isSelf && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('customize')}
+                  className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  Editar
+                </button>
+              )}
+            </div>
+            {profile.bio ? (
+              <p className="text-[14px] text-foreground/90 leading-relaxed whitespace-pre-wrap break-words">
+                {profile.bio}
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {isSelf
+                  ? 'Adicione uma bio para apresentar quem você é em tempo real.'
+                  : 'Nenhuma biografia adicionada ainda.'}
+              </p>
+            )}
+          </section>
+
+          {/* Links Section */}
+          {safeLinks.length > 0 && (
+            <section className="rounded-3xl bg-card border border-border overflow-hidden divide-y divide-border/70">
+              <div className="px-5 py-3">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Links
+                </h2>
+              </div>
+              {safeLinks.map((lnk) => (
+                <a
+                  key={lnk.id}
+                  href={lnk.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-secondary/60 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Link2 className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-foreground truncate">{lnk.title}</p>
+                      <p className="text-[11.5px] text-muted-foreground truncate">
+                        {lnk.url.replace(/^https?:\/\/(www\.)?/i, '')}
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                </a>
+              ))}
+            </section>
+          )}
+
+          {/* Details & Identity */}
+          <section className="rounded-3xl bg-card border border-border divide-y divide-border/70 overflow-hidden">
+            <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  ID Único Pappo®
+                </p>
+                <p className="font-mono text-sm font-semibold text-foreground mt-0.5 truncate">
+                  {profile.appId || profile.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(profile.appId || profile.id, 'id')}
+                className="h-8 px-3 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedId ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {(profile.email || profile.phone || profile.location) && (
+              <div className="px-5 py-4 space-y-2.5">
+                {profile.location && (
+                  <div className="flex items-center gap-2.5 text-sm text-foreground">
+                    <MapPin className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span>{profile.location}</span>
+                  </div>
+                )}
+                {profile.email && (
+                  <div className="flex items-center gap-2.5 text-sm text-foreground">
+                    <Mail className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="truncate">{profile.email}</span>
+                  </div>
+                )}
+                {profile.phone && (
+                  <div className="flex items-center gap-2.5 text-sm text-foreground">
+                    <Phone className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span>{profile.phone}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="px-5 py-3.5 text-xs text-muted-foreground flex items-center justify-between">
+              <span>Na rede desde</span>
+              <span className="font-medium text-foreground">
+                {profile.joinedAt
+                  ? new Date(profile.joinedAt).toLocaleDateString('pt-BR', {
+                      month: 'long',
+                      year: 'numeric',
+                    })
+                  : 'Recente'}
+              </span>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: CAPA & BIO (Self Customize) */}
+      {isSelf && activeTab === 'customize' && (
+        <div className="space-y-4">
+          {/* Cover Photo & Presets */}
+          <section className="rounded-3xl bg-card border border-border p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Capa de fundo do perfil
+              </h2>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={uploadingCover}
+                  onClick={() => coverFileRef.current?.click()}
+                  className="h-8 px-3 rounded-full bg-primary text-primary-foreground text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{uploadingCover ? 'Convertendo...' : 'Enviar foto'}</span>
+                </button>
+                {draftCoverUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftCoverUrl('')}
+                    aria-label="Remover foto de capa"
+                    className="h-8 w-8 rounded-full bg-secondary hover:bg-rose-500/15 hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <input
+                ref={coverFileRef}
+                type="file"
+                accept="image/*"
+                onChange={handleCoverFileSelected}
+                className="hidden"
+              />
+            </div>
+
+            {draftCoverUrl && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+                  <span>Posição vertical da capa</span>
+                  <span className="font-mono tabular-nums">{draftCoverPosY}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={draftCoverPosY}
+                  onChange={(e) => setDraftCoverPosY(Number(e.target.value))}
+                  className="w-full accent-primary cursor-pointer"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <p className="text-[11.5px] text-muted-foreground">Fundos prontos</p>
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                {PROFILE_COVER_PRESETS.map((preset) => {
+                  const active = !draftCoverUrl && draftCoverPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.label}
+                      onClick={() => {
+                        setDraftCoverUrl('');
+                        setDraftCoverPreset(preset.id);
+                      }}
+                      className={`h-9 rounded-xl transition-transform cursor-pointer ${
+                        active ? 'ring-2 ring-offset-2 ring-foreground scale-105' : 'opacity-85 hover:opacity-100'
+                      }`}
+                      style={{ background: preset.css }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Bio & Status */}
+          <section className="rounded-3xl bg-card border border-border p-5 space-y-4">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Biografia & presença
+            </h2>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-[11.5px] text-muted-foreground">
+                <label htmlFor="profile-bio-input">Bio</label>
+                <span className="tabular-nums">
+                  {draftBio.length}/{MAX_PROFILE_BIO_LENGTH}
+                </span>
+              </div>
+              <textarea
+                id="profile-bio-input"
+                rows={3}
+                maxLength={MAX_PROFILE_BIO_LENGTH}
+                value={draftBio}
+                onChange={(e) => setDraftBio(e.target.value)}
+                placeholder="Conte um pouco sobre você..."
+                className="w-full p-3.5 rounded-2xl bg-secondary border border-border focus:bg-background text-[14px] outline-none resize-none custom-scroll"
+              />
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                {PROFILE_BIO_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => setDraftBio(tpl.text)}
+                    className="h-7 px-2.5 rounded-full bg-secondary hover:bg-accent border border-border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {tpl.label}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2">
-              {activeThought ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateThoughtBubble(null);
-                    setShowThoughtEditor(false);
-                  }}
-                  className="px-3.5 py-2 rounded-full bg-rose-500/15 text-rose-500 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11.5px] text-muted-foreground mb-1">Status</label>
+                <select
+                  value={draftStatus}
+                  onChange={(e) =>
+                    setDraftStatus(e.target.value as 'online' | 'away' | 'busy' | 'offline')
+                  }
+                  className="w-full h-10 px-3 rounded-2xl bg-secondary border border-border focus:bg-background text-[13.5px] outline-none"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Remover</span>
-                </button>
-              ) : (
-                <span />
-              )}
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowThoughtEditor(false)}
-                  className="px-4 py-2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-xs font-medium cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Publicar balão
-                </button>
+                  <option value="online">Online</option>
+                  <option value="away">Ausente</option>
+                  <option value="busy">Não perturbe</option>
+                  <option value="offline">Invisível</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11.5px] text-muted-foreground mb-1">
+                  Recado rápido
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={draftQuickStatus}
+                  onChange={(e) => setDraftQuickStatus(e.target.value)}
+                  placeholder="O que você está fazendo?"
+                  className="w-full h-10 px-3.5 rounded-2xl bg-secondary border border-border focus:bg-background text-[13.5px] outline-none"
+                />
               </div>
             </div>
-          </form>
-        </div>
-      )}
+          </section>
 
-      {/* Selected Post Lightbox with 5-minute Edit & Delete */}
-      {liveSelectedPost && (
-        <div
-          role="dialog"
-          aria-label="Detalhes da publicação"
-          onClick={() => {
-            setSelectedPost(null);
-            setEditingCaption(null);
-            setConfirmDeleteId(null);
-          }}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-[28px] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-2xl"
-          >
-            {liveSelectedPost.kind === 'media' && liveSelectedPost.mediaUrl ? (
-              <img
-                src={liveSelectedPost.mediaUrl}
-                alt={liveSelectedPost.caption}
-                referrerPolicy="no-referrer"
-                className="w-full max-h-[55vh] object-cover"
-              />
-            ) : (
-              <div
-                className={`p-10 bg-gradient-to-br ${
-                  liveSelectedPost.textCardBg || 'from-zinc-900 to-slate-800'
-                } text-white text-center`}
-              >
-                <p className="font-display text-xl font-semibold">{liveSelectedPost.caption}</p>
-              </div>
-            )}
-            <div className="p-4 space-y-3">
-              {editingCaption !== null ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!editingCaption.trim()) return;
-                    onEditPost(liveSelectedPost.id, { caption: editingCaption.trim() });
-                    setEditingCaption(null);
-                  }}
-                  className="space-y-2"
-                >
-                  <textarea
-                    rows={2}
-                    value={editingCaption}
-                    onChange={(e) => setEditingCaption(e.target.value)}
-                    className="w-full px-3 py-2 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm focus:outline-none"
+          {/* Visual Identity */}
+          <section className="rounded-3xl bg-card border border-border p-5 space-y-4">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Estilo do perfil
+            </h2>
+            <div className="space-y-2">
+              <p className="text-[11.5px] text-muted-foreground">Cor de destaque</p>
+              <div className="flex flex-wrap gap-2">
+                {PROFILE_ACCENT_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Cor ${hex}`}
+                    onClick={() => setDraftAccent(hex)}
+                    className={`h-8 w-8 rounded-full transition-transform cursor-pointer ${
+                      draftAccent === hex ? 'ring-2 ring-offset-2 ring-foreground scale-105' : ''
+                    }`}
+                    style={{ backgroundColor: hex }}
                   />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingCaption(null)}
-                      className="px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-xs font-medium cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-1.5 rounded-full bg-blue-600 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Salvar legenda
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <p className="text-sm select-text">
-                      <MentionText
-                        text={liveSelectedPost.caption}
-                        profiles={profiles}
-                        onMentionClick={(uid) => {
-                          setSelectedPost(null);
-                          onOpenProfile(uid);
-                        }}
-                      />
-                    </p>
-                    {liveSelectedPost.editedAt && (
-                      <p className="text-[11px] text-zinc-400">Editado</p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onToggleRepost(liveSelectedPost.id)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
-                        (liveSelectedPost.repostedBy || []).includes(currentUser.id)
-                          ? 'bg-emerald-500/15 text-emerald-500'
-                          : 'bg-zinc-100 dark:bg-zinc-800'
-                      }`}
-                    >
-                      <Repeat2 className="w-4 h-4" />
-                      <span>{(liveSelectedPost.repostedBy || []).length}</span>
-                    </button>
-                    {(() => {
-                      const isLiked =
-                        liveSelectedPost.likedBy.includes(currentUser.id) ||
-                        likedPostIds.includes(liveSelectedPost.id);
-                      const likeCount = liveSelectedPost.likedBy.includes(currentUser.id)
-                        ? liveSelectedPost.likedBy.length
-                        : likedPostIds.includes(liveSelectedPost.id)
-                        ? liveSelectedPost.likedBy.length + 1
-                        : liveSelectedPost.likedBy.length;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => onToggleLikePost(liveSelectedPost.id)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-xs font-semibold cursor-pointer"
-                        >
-                          <Heart
-                            className={`w-4 h-4 ${
-                              isLiked ? 'fill-rose-500 text-rose-500' : ''
-                            }`}
-                          />
-                          <span>{likeCount}</span>
-                        </button>
-                      );
-                    })()}
-                  </div>
-                </div>
-              )}
-
-              {liveSelectedPost.authorId === currentUser.id && editingCaption === null && (
-                <div className="flex items-center justify-between pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                  {canEditPost(liveSelectedPost, currentUser.id) ? (
-                    <button
-                      type="button"
-                      onClick={() => setEditingCaption(liveSelectedPost.caption)}
-                      className="px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-blue-500" />
-                      <span>
-                        Editar ({Math.max(1, Math.ceil(getPostEditRemainingMs(liveSelectedPost) / 60000))}m restantes)
-                      </span>
-                    </button>
-                  ) : (
-                    <span className="text-[11px] text-zinc-400">
-                      Prazo de 5 min para edição encerrado
-                    </span>
-                  )}
-
-                  {confirmDeleteId === liveSelectedPost.id ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeletePost(liveSelectedPost.id);
-                        setSelectedPost(null);
-                        setConfirmDeleteId(null);
-                      }}
-                      className="px-3.5 py-1.5 rounded-full bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Confirmar exclusão
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(liveSelectedPost.id)}
-                      className="px-3 py-1.5 rounded-full bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Apagar post</span>
-                    </button>
-                  )}
-                </div>
-              )}
+                ))}
+              </div>
             </div>
+
+            <div className="space-y-2">
+              <p className="text-[11.5px] text-muted-foreground">Moldura da foto</p>
+              <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-secondary border border-border">
+                {FRAME_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDraftFrame(opt.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      draftFrame === opt.id
+                        ? 'bg-card text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Save Bar */}
+          <div className="flex items-center justify-between gap-3 px-1">
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+              {savedFeedback}
+            </span>
+            <button
+              type="button"
+              onClick={handleSaveCustomize}
+              className="h-10 px-6 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer shrink-0"
+            >
+              Salvar e sincronizar
+            </button>
           </div>
         </div>
       )}
 
-      {/* Profile Active Stories Viewer */}
-      {storyViewerIndex !== null && userActiveStories[storyViewerIndex] && (
-        <div
-          role="dialog"
-          aria-label="Visualizar story do perfil"
-          className="fixed inset-0 z-50 bg-black text-white flex items-center justify-center p-0 sm:p-6"
-        >
-          {(() => {
-            const activeSt = userActiveStories[storyViewerIndex];
-            return (
-              <div className="relative w-full h-full sm:max-w-md sm:h-[85vh] sm:rounded-[32px] overflow-hidden bg-zinc-950 flex flex-col justify-between">
-                <div className="relative z-20 p-4 bg-gradient-to-b from-black/75 to-transparent flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar src={profile.avatarUrl} name={profile.name} size="sm" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate">{profile.name}</p>
-                      <p className="text-[11px] text-white/70 font-mono">
-                        {activeSt.durationLabel ? `Story ${activeSt.durationLabel}` : 'Story ativo'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isSelf && onDeleteStory && (
-                      confirmDeleteStoryId === activeSt.id ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteStory(activeSt.id);
-                            setConfirmDeleteStoryId(null);
-                            if (userActiveStories.length <= 1) {
-                              setStoryViewerIndex(null);
-                            } else {
-                              setStoryViewerIndex((idx) => Math.max(0, (idx ?? 0) - 1));
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-full bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Confirmar
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteStoryId(activeSt.id)}
-                          aria-label="Apagar story"
-                          className="w-9 h-9 rounded-full bg-rose-500/20 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDeleteStoryId(null);
-                        setStoryViewerIndex(null);
-                      }}
-                      aria-label="Fechar story"
-                      className="w-9 h-9 rounded-full bg-black/40 hover:bg-black/60 flex items-center justify-center cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="absolute inset-0 flex items-center justify-center">
-                  {activeSt.kind === 'image' && activeSt.mediaUrl ? (
-                    <img
-                      src={activeSt.mediaUrl}
-                      alt={activeSt.text || 'Story'}
-                      className="w-full h-full object-cover"
+      {/* TAB 3: FERRAMENTAS (Separated minimalist profile tools) */}
+      {activeTab === 'tools' && (
+        <div className="space-y-4">
+          {/* QR Code Tool */}
+          <section className="rounded-3xl bg-card border border-border p-6 flex flex-col sm:flex-row items-center gap-5">
+            <div className="p-3 rounded-2xl bg-white shadow-sm shrink-0">
+              <div
+                className="grid gap-[2px]"
+                style={{
+                  gridTemplateColumns: `repeat(${qrMatrix.length}, minmax(0, 1fr))`,
+                  width: '132px',
+                  height: '132px',
+                }}
+              >
+                {qrMatrix.flatMap((row, rIdx) =>
+                  row.map((cell, cIdx) => (
+                    <span
+                      key={`${rIdx}-${cIdx}`}
+                      className={cell ? 'bg-slate-900 rounded-[1px]' : 'bg-transparent'}
                     />
-                  ) : (
-                    <div
-                      className={`w-full h-full bg-gradient-to-br ${
-                        activeSt.bgGradient || 'from-zinc-900 via-slate-900 to-zinc-800'
-                      } flex items-center justify-center p-8 text-center`}
-                    >
-                      <p className="font-display text-2xl font-semibold">{activeSt.text}</p>
-                    </div>
-                  )}
-                  {activeSt.kind === 'image' && activeSt.text && (
-                    <div className="absolute bottom-16 inset-x-6 text-center">
-                      <span className="inline-block px-4 py-2 rounded-2xl bg-black/60 backdrop-blur-md text-sm font-medium">
-                        {activeSt.text}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="relative z-20 p-4 bg-gradient-to-t from-black/75 to-transparent flex items-center justify-between text-xs text-white/75">
-                  <button
-                    type="button"
-                    disabled={storyViewerIndex === 0}
-                    onClick={() => setStoryViewerIndex((i) => Math.max(0, (i ?? 0) - 1))}
-                    className="px-3 py-1.5 rounded-full bg-white/10 disabled:opacity-30 cursor-pointer"
-                  >
-                    Anterior
-                  </button>
-                  <span className="font-mono">
-                    {storyViewerIndex + 1}/{userActiveStories.length}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (storyViewerIndex + 1 < userActiveStories.length) {
-                        setStoryViewerIndex(storyViewerIndex + 1);
-                      } else {
-                        setStoryViewerIndex(null);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-full bg-white/10 cursor-pointer"
-                  >
-                    {storyViewerIndex + 1 < userActiveStories.length ? 'Próximo' : 'Fechar'}
-                  </button>
-                </div>
+                  ))
+                )}
               </div>
-            );
-          })()}
-        </div>
-      )}
+            </div>
+            <div className="text-center sm:text-left space-y-2 min-w-0 flex-1">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <QrCode className="w-3.5 h-3.5" />
+                <span>QR Code de contato</span>
+              </div>
+              <p className="text-base font-bold text-foreground truncate">{profile.name}</p>
+              <p className="text-xs font-mono text-muted-foreground">
+                @{profile.handle} · {profile.appId || profile.id}
+              </p>
+              <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => copyText(`@${profile.handle}`, 'handle')}
+                  className="h-8 px-3 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedHandle ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedHandle ? 'Copiado' : 'Copiar @usuário'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(profile.appId || profile.id, 'id')}
+                  className="h-8 px-3 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedId ? 'Copiado' : 'Copiar ID'}</span>
+                </button>
+              </div>
+            </div>
+          </section>
 
-      {cropSource && (
-        <AvatarCropperModal
-          imageSrc={cropSource}
-          onCancel={() => setCropSource(null)}
-          onApply={(cropped) => {
-            onUpdateAvatar(cropped);
-            setCropSource(null);
-          }}
-        />
+          {/* Live Profile Code-Packet Tool */}
+          <section className="rounded-3xl bg-card border border-border p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Code2 className="w-4 h-4 text-muted-foreground shrink-0" />
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground truncate">
+                  Código do perfil
+                </h2>
+              </div>
+              <span className="text-[11px] font-mono text-muted-foreground">
+                #{profileCodePacket.checksum}
+              </span>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-secondary border border-border font-mono text-[11px] text-foreground/85 break-all max-h-24 overflow-y-auto custom-scroll select-all">
+              {profileCodePacket.code}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => copyText(profileCodePacket.code, 'code')}
+                className="h-8 px-3.5 rounded-full bg-primary text-primary-foreground text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedCode ? 'Código copiado' : 'Copiar código'}</span>
+              </button>
+              <span className="text-[11.5px] text-muted-foreground">
+                Sincronizado em tempo real com todos os dispositivos
+              </span>
+            </div>
+
+            {isSelf && (
+              <div className="pt-3 mt-2 border-t border-border/70 space-y-2">
+                <label className="block text-[11.5px] font-medium text-muted-foreground">
+                  Aplicar código de perfil salvo
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={importCode}
+                    onChange={(e) => {
+                      setImportCode(e.target.value);
+                      setImportError('');
+                    }}
+                    placeholder="Cole PAPPO-PROF-V1|..."
+                    className="flex-1 h-9 px-3 rounded-2xl bg-secondary border border-border text-xs font-mono outline-none focus:bg-background"
+                  />
+                  <button
+                    type="button"
+                    disabled={!importCode.trim()}
+                    onClick={handleApplyProfileCode}
+                    className="h-9 px-4 rounded-full bg-secondary hover:bg-accent border border-border text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Aplicar
+                  </button>
+                </div>
+                {importError && <p className="text-xs text-rose-500">{importError}</p>}
+                {importSuccess && (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">{importSuccess}</p>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
       )}
     </div>
   );

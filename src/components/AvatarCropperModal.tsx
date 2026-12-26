@@ -133,7 +133,7 @@ export const AvatarCropperModal: React.FC<AvatarCropperModalProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className={`relative w-[240px] h-[240px] rounded-full overflow-hidden bg-zinc-950 ring-4 ring-blue-500/40 shadow-2xl select-none touch-none ${
+            className={`relative w-[240px] h-[240px] rounded-full overflow-hidden bg-zinc-950 ring-4 ring-primary/30 shadow-2xl select-none touch-none ${
               dragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
@@ -168,7 +168,7 @@ export const AvatarCropperModal: React.FC<AvatarCropperModalProps> = ({
               step={0.05}
               value={zoom}
               onChange={(e) => setZoom(Number(e.target.value))}
-              className="flex-1 accent-blue-600 cursor-pointer"
+              className="flex-1 accent-primary cursor-pointer"
             />
             <ZoomIn className="w-4 h-4 text-zinc-400 shrink-0" />
             <span className="font-mono text-xs text-zinc-500 w-10 text-right">
@@ -211,7 +211,7 @@ export const AvatarCropperModal: React.FC<AvatarCropperModalProps> = ({
           <button
             type="button"
             onClick={handleExport}
-            className="px-5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-blue-600/25 cursor-pointer"
+            className="px-5 py-2.5 rounded-full bg-primary hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-sm cursor-pointer"
           >
             <Check className="w-4 h-4" />
             <span>Encaixar na moldura</span>

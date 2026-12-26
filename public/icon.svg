@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="pappo-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c5cff"/>
+      <stop offset="100%" stop-color="#ff5c93"/>
+    </linearGradient>
+    <linearGradient id="pappo-shine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="124" fill="url(#pappo-grad)"/>
+  <rect width="512" height="256" rx="124" fill="url(#pappo-shine)"/>
+  <path d="M138 172c0-30 24-54 54-54h128c30 0 54 24 54 54v112c0 30-24 54-54 54h-82l-62 52c-9 8-22 1-22-11v-41h-16c-30 0-54-24-54-54V172z" fill="#ffffff"/>
+  <circle cx="204" cy="228" r="16" fill="#7c5cff"/>
+  <circle cx="256" cy="228" r="16" fill="#be5cc8"/>
+  <circle cx="308" cy="228" r="16" fill="#ff5c93"/>
+</svg>

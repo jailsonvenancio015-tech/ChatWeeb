@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import type { AvatarFrameStyle } from '../types/app';
 
 interface AvatarProps {
   src?: string;
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  frameStyle?: AvatarFrameStyle;
+  accentColor?: string;
   hasStory?: boolean;
   storyViewed?: boolean;
   isHost?: boolean;
@@ -22,12 +25,18 @@ export const Avatar: React.FC<AvatarProps> = ({
   src,
   name,
   size = 'md',
+  frameStyle = 'circle',
+  accentColor,
   hasStory = false,
   storyViewed = false,
   isHost = false,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
 
   const initials = (name || 'U')
     .trim()
@@ -36,16 +45,21 @@ export const Avatar: React.FC<AvatarProps> = ({
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
 
+  const radiusClass = frameStyle === 'squircle' ? 'rounded-[28%]' : 'rounded-full';
+
   const ringClass = hasStory
     ? storyViewed
-      ? 'p-[2px] bg-zinc-300 dark:bg-zinc-700 rounded-full'
-      : 'p-[2.5px] bg-gradient-to-tr from-amber-500 via-rose-500 to-indigo-500 rounded-full'
+      ? `p-[2px] bg-zinc-300 dark:bg-zinc-700 ${radiusClass}`
+      : `p-[2.5px] bg-gradient-to-tr from-zinc-700 via-zinc-500 to-zinc-300 ${radiusClass}`
+    : frameStyle === 'ring-glow'
+    ? `p-[2.5px] pappo-grad ${radiusClass} shadow-md`
     : '';
 
   const inner = (
     <div
-      className={`relative rounded-full overflow-hidden shrink-0 flex items-center justify-center font-semibold select-none bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 ${SIZE_CLASSES[size]} ${
-        hasStory ? 'ring-2 ring-white dark:ring-zinc-950' : ''
+      style={!src || imgFailed ? (accentColor ? { backgroundColor: `${accentColor}22`, color: accentColor } : undefined) : undefined}
+      className={`relative ${radiusClass} overflow-hidden shrink-0 flex items-center justify-center font-semibold select-none bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 ${SIZE_CLASSES[size]} ${
+        hasStory || frameStyle === 'ring-glow' ? 'ring-2 ring-white dark:ring-zinc-950' : ''
       } ${className}`}
     >
       {src && !imgFailed ? (
@@ -68,7 +82,7 @@ export const Avatar: React.FC<AvatarProps> = ({
       {isHost && (
         <span
           title="Dispositivo Servidor (Host)"
-          className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-blue-600 text-white border-2 border-white dark:border-zinc-950 flex items-center justify-center text-[8px] font-bold"
+          className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-primary text-white border-2 border-white dark:border-zinc-950 flex items-center justify-center text-[8px] font-bold"
         >
           H
         </span>

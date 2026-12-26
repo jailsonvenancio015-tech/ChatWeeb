@@ -1,18 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Check,
-  Compass,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
   KeyRound,
   Lock,
-  Maximize2,
+  MessageCircle,
   MessageSquare,
-  Minimize2,
+  MessageSquarePlus,
   Moon,
+  MoreVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Phone,
   PhoneIncoming,
+  Pin,
   Plus,
   Search,
-  Server,
   Settings,
+  SlidersHorizontal,
   Sun,
   Trash2,
   User,
@@ -20,15 +29,26 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AccentColorId,
   ActiveCallState,
   BubbleEffect,
   ChatAttachment,
+  ChatChecklistPayload,
+  ChatGamePayload,
+  ChatGameSide,
+  ChatLocationPayload,
+  ChatLuckyDrawPayload,
   ChatMessage,
+  ChatSharedContactPayload,
   ContactPreference,
   FollowRelation,
   GroupConfig,
   HighlightCollection,
+  HostMigrationLogItem,
+  NeuralCallQualityStats,
+  NotificationItem,
   PeerNode,
+  RemoteCallMediaState,
   ScreenEffect,
   SocialPost,
   StickerItem,
@@ -42,12 +62,18 @@ import type {
 import { createInitialSnapshot, DEFAULT_ROOM_CODE } from './data/seedData';
 import {
   clearLocalSnapshot,
+  flushDeviceVaultNow,
+  flushPappoVisualsNow,
   loadDeviceVault,
+  loadPappoVisuals,
   saveDeviceVault,
+  savePappoVisuals,
   type LocalAppSnapshot,
 } from './utils/localStore';
 import {
   MAX_ACCOUNTS_PER_DEVICE,
+  applyChatEventToMessages,
+  applyProfileUpdateToGroups,
   buildDmRoomCode,
   canCreateAccountOnDevice,
   canDeleteStory,
@@ -55,32 +81,121 @@ import {
   clearRoomUnread,
   evictOtherProfileCache,
   filterVisibleContacts,
+  formatAttachmentPreviewLabel,
   generateAppUserId,
   generateRoomCode,
+  hasProfileChanged,
+  isChatMessageMutationEventKind,
+  isMessageActive,
+  isPostActive,
+  isStoryActive,
   isThoughtActive,
   isUserBlocked,
+  isUserOnlineInMesh,
   leaveOrDeleteGroupFromState,
+  mergeChatDeliveryOrRead,
+  mergeGroupConfigForUser,
   mergeMessageHistory,
+  mergeUniqueStickers,
   normalizeRoomCode,
+  pruneDeletedMessages,
   recordUnreadMessage,
+  removeFollowerRelation,
   removeSavedContact,
+  resolveCallTargetUserIds,
   restoreSavedContact,
+  shouldNotifyFromUser,
+  toggleChecklistItem,
+  toggleCommentLike,
+  toggleOrCancelFollowRelation,
+  togglePinCommentId,
 } from './utils/meshProtocol';
+import {
+  planNeuralMeshTopology,
+  planNeuralStorageOptimization,
+} from './utils/neuralMeshEngine';
 import { RealtimeMeshClient, type MeshEventPayload } from './services/realtimeClient';
+import { useVisualViewport } from './hooks/useVisualViewport';
+import {
+  CodeChunkAssembler,
+  dataUrlToCodePacket,
+  decodeCodePacket,
+} from './utils/fileCodeEngine';
+import type { NetworkDiagnostics } from './utils/routeOptimizer';
+import {
+  mergeUniquePeerIds,
+  shouldCloseWholeCall,
+  type CallChatMessage,
+  type CallReactionEvent,
+} from './utils/callSignaling';
 import { playUiChime } from './utils/voiceEffects';
 import { AccessGate, type AuthRecoveredPayload } from './components/AccessGate';
 import { Avatar } from './components/Avatar';
+import { VerifiedBadge } from './components/VerifiedBadge';
 import { ChatView } from './components/ChatView';
-import { SocialFeedView } from './components/SocialFeedView';
 import { ProfileView } from './components/ProfileView';
+import { UsersDirectoryView } from './components/UsersDirectoryView';
+import { CallsView } from './components/CallsView';
+import { NotificationsView } from './components/NotificationsView';
 import { CallOverlay } from './components/CallOverlay';
-import { GroupAdminModal } from './components/GroupAdminModal';
-import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { GroupAdminModal, type GroupStudioTab } from './components/GroupAdminModal';
+import { CreateGroupModal } from './components/CreateGroupModal';
+import { describeGroupChanges } from './utils/groupManager';
+import {
+  PappoSettingsModal,
+  type PappoSettingsTab,
+  type PappoToolTab,
+} from './components/PappoSettingsModal';
+import { PappoProfileModal } from './components/PappoProfileModal';
 import { UserSearchModal } from './components/UserSearchModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { LiquidGlassFilters } from './components/LiquidGlass';
+import {
+  showLocalDeviceNotification,
+  syncExistingPushSubscription,
+} from './services/pushClient';
+import {
+  buildPushNotificationPayload,
+  resolveRoomCodeFromSearch,
+  shouldRunHttpSaveFallback,
+} from './utils/pushNotifications';
+import {
+  PAPPO_BUBBLE_STYLES_KEY,
+  PAPPO_DEFAULT_SETTINGS,
+  PAPPO_DEFAULT_SNIPPETS,
+  PAPPO_SCRATCH_NOTE_KEY,
+  PAPPO_SETTINGS_KEY,
+  PAPPO_SNIPPETS_KEY,
+  PAPPO_WALLPAPERS_KEY,
+  applyPappoSettingsToDom,
+  cyclePappoTheme,
+  loadPappoJson,
+  resolveEffectiveLayoutMode,
+  savePappoJson,
+  type PappoBubbleStyleConfig,
+  type PappoSnippet,
+  type PappoUiSettings,
+  type PappoWallpaperConfig,
+} from './utils/pappoTools';
 
-type ActiveSection = 'profile' | 'chat' | 'feed';
-type ConversationFilter = 'all' | 'group' | 'dm';
+type ActiveSection = 'profile' | 'users' | 'calls' | 'chat' | 'notifications';
+type ConversationFilter = 'all' | 'unread' | 'online' | 'pinned' | 'groups' | 'contacts';
 type SwitcherTab = 'contacts' | 'create' | 'join';
+
+function resolveStartSection(startView?: string): ActiveSection {
+  if (startView === 'profile') return 'profile';
+  if (startView === 'feed' || startView === 'explore' || startView === 'users') return 'users';
+  return 'chat';
+}
+
+const ACCENT_PRESET_VARS: Record<AccentColorId, { acc: string; acc2: string }> = {
+  violet: { acc: '#7c3aed', acc2: '#8b5cf6' },
+  pink: { acc: '#e11d48', acc2: '#f43f5e' },
+  blue: { acc: '#2563eb', acc2: '#3b82f6' },
+  emerald: { acc: '#10b981', acc2: '#059669' },
+  amber: { acc: '#d97706', acc2: '#f59e0b' },
+};
 
 function getOrCreatePeerId(): string {
   try {
@@ -105,7 +220,7 @@ function normalizeLoadedSnapshot(raw: LocalAppSnapshot): LocalAppSnapshot {
     ...defaults.currentUser,
     ...raw.currentUser,
     appId: raw.currentUser.appId || defaults.currentUser.appId || generateAppUserId(),
-    accentColor: raw.currentUser.accentColor || '#3b82f6',
+    accentColor: raw.currentUser.accentColor || '#18181b',
     handleEditedCount: raw.currentUser.handleEditedCount ?? 0,
   };
 
@@ -115,7 +230,7 @@ function normalizeLoadedSnapshot(raw: LocalAppSnapshot): LocalAppSnapshot {
     fixedProfiles[id] = {
       ...prof,
       appId: prof.appId || generateAppUserId(),
-      accentColor: prof.accentColor || '#3b82f6',
+      accentColor: prof.accentColor || '#18181b',
       handleEditedCount: prof.handleEditedCount ?? 0,
     };
   }
@@ -150,12 +265,17 @@ function normalizeLoadedSnapshot(raw: LocalAppSnapshot): LocalAppSnapshot {
     activeRoomCode: nextActiveRoomCode,
     posts: fixedPosts,
     stories: Array.isArray(raw.stories) ? raw.stories : [],
+    highlights: Array.isArray(raw.highlights) ? raw.highlights : [],
+    followRelations: Array.isArray(raw.followRelations) ? raw.followRelations : [],
+    notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
     stickers: Array.isArray(raw.stickers) ? raw.stickers : defaults.stickers,
     likedPostIds: Array.isArray(raw.likedPostIds) ? raw.likedPostIds : defaults.likedPostIds,
     unreadByRoom: raw.unreadByRoom || {},
     settings: {
       ...defaults.settings,
       ...(raw.settings || {}),
+      accentPreset: raw.settings?.accentPreset || 'emerald',
+      startView: raw.settings?.startView || 'profile',
       blockedUserIds: Array.isArray(raw.settings?.blockedUserIds)
         ? raw.settings.blockedUserIds
         : [],
@@ -165,7 +285,11 @@ function normalizeLoadedSnapshot(raw: LocalAppSnapshot): LocalAppSnapshot {
       mutedRoomCodes: Array.isArray(raw.settings?.mutedRoomCodes)
         ? raw.settings.mutedRoomCodes
         : [],
+      pinnedRoomCodes: Array.isArray(raw.settings?.pinnedRoomCodes)
+        ? raw.settings.pinnedRoomCodes
+        : [],
       contactPrefs: raw.settings?.contactPrefs || {},
+      neuralOptimizationMode: raw.settings?.neuralOptimizationMode || 'auto-neural',
     },
   };
 }
@@ -183,25 +307,79 @@ export default function App() {
     authTokenRef.current = authToken;
   }, [authToken]);
 
-  // Every session starts in "Meu Perfil"
-  const [activeSection, setActiveSection] = useState<ActiveSection>('profile');
+  // Every session starts according to user preference (default Conversas)
+  const [activeSection, setActiveSection] = useState<ActiveSection>('chat');
   const [viewedProfileId, setViewedProfileId] = useState<string | null>(null);
+  const viewedProfileIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    viewedProfileIdRef.current = viewedProfileId;
+  }, [viewedProfileId]);
   const [viewedProfileCache, setViewedProfileCache] = useState<Record<string, SocialPost[]>>({});
   const [loadingProfilePosts, setLoadingProfilePosts] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [conversationFilter, setConversationFilter] = useState<ConversationFilter>('all');
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const [contactsCollapsed, setContactsCollapsed] = useState(false);
+  const [desktopNavCollapsed, setDesktopNavCollapsed] = useState(false);
+  const [desktopChatListCollapsed, setDesktopChatListCollapsed] = useState(false);
+  const [mobileChatScreen, setMobileChatScreen] = useState<'list' | 'thread'>('list');
   const [peers, setPeers] = useState<PeerNode[]>([]);
+  const [globalPeers, setGlobalPeers] = useState<PeerNode[]>([]);
+  const [globalHostPeerId, setGlobalHostPeerId] = useState<string | null>(null);
+  const [hostMigrationLog, setHostMigrationLog] = useState<HostMigrationLogItem[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<
     'connecting' | 'connected' | 'reconnecting'
   >('connecting');
   const [latencyMs, setLatencyMs] = useState<number | undefined>(undefined);
+  const [networkDiagnostics, setNetworkDiagnostics] = useState<NetworkDiagnostics | null>(null);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, Record<string, string>>>({});
+  const typingTimersRef = useRef<Record<string, number>>({});
+  const pendingGroupSyncRef = useRef<string | null>(null);
+  const lastChatSyncAtRef = useRef<number>(0);
 
   const [showGroupAdmin, setShowGroupAdmin] = useState(false);
+  const [groupAdminInitialTab, setGroupAdminInitialTab] = useState<GroupStudioTab>('overview');
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('profile');
+  const [pappoSettingsTab, setPappoSettingsTab] = useState<PappoSettingsTab>('appearance');
+  const [pappoToolTab, setPappoToolTab] = useState<PappoToolTab>('snippets');
+  const [showPappoProfileModal, setShowPappoProfileModal] = useState(false);
+  const [uiSettings, setUiSettings] = useState<PappoUiSettings>(() => ({
+    ...PAPPO_DEFAULT_SETTINGS,
+    ...loadPappoJson<Partial<PappoUiSettings>>(PAPPO_SETTINGS_KEY, {}),
+  }));
+  const [pappoWallpapers, setPappoWallpapers] = useState<Record<string, PappoWallpaperConfig>>(() =>
+    loadPappoJson<Record<string, PappoWallpaperConfig>>(PAPPO_WALLPAPERS_KEY, {})
+  );
+  const [pappoBubbleStyles, setPappoBubbleStyles] = useState<Record<string, PappoBubbleStyleConfig>>(() =>
+    loadPappoJson<Record<string, PappoBubbleStyleConfig>>(PAPPO_BUBBLE_STYLES_KEY, {})
+  );
+  const pappoVisualsHydratedRef = useRef(false);
+  const pappoVisualsDirtyRef = useRef(false);
+  const [pappoSnippets, setPappoSnippets] = useState<PappoSnippet[]>(() =>
+    loadPappoJson<PappoSnippet[]>(PAPPO_SNIPPETS_KEY, PAPPO_DEFAULT_SNIPPETS)
+  );
+  const [pappoScratchNote, setPappoScratchNote] = useState<string>(() =>
+    loadPappoJson<string>(PAPPO_SCRATCH_NOTE_KEY, '')
+  );
+  const [draftText, setDraftText] = useState('');
+  const [externalInsertText, setExternalInsertText] = useState<{ id: number; text: string } | null>(null);
+  const [pappoToast, setPappoToast] = useState<string | null>(null);
+  const pappoToastTimerRef = useRef<number | null>(null);
+  const notifyPappo = useCallback((msg: string) => {
+    setPappoToast(msg);
+    if (pappoToastTimerRef.current !== null) {
+      window.clearTimeout(pappoToastTimerRef.current);
+    }
+    pappoToastTimerRef.current = window.setTimeout(() => {
+      setPappoToast(null);
+      pappoToastTimerRef.current = null;
+    }, 2800);
+  }, []);
   const [showUserSearch, setShowUserSearch] = useState(false);
+  const [showMobileHeaderMenu, setShowMobileHeaderMenu] = useState(false);
+  const [showDesktopHeaderMenu, setShowDesktopHeaderMenu] = useState(false);
   const [showRoomSwitcher, setShowRoomSwitcher] = useState(false);
   const [switcherTab, setSwitcherTab] = useState<SwitcherTab>('contacts');
   const [inviteRoomCode, setInviteRoomCode] = useState<string>(DEFAULT_ROOM_CODE);
@@ -212,20 +390,79 @@ export default function App() {
   const [newGroupCodeInput, setNewGroupCodeInput] = useState(() => generateRoomCode('PLS'));
 
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [remoteCallStates, setRemoteCallStates] = useState<Record<string, RemoteCallMediaState>>({});
   const [incomingCall, setIncomingCall] = useState<{
     callId: string;
     mode: 'audio' | 'video';
+    callerId: string;
     callerName: string;
     callerAvatar: string;
+    callerPeerId?: string;
+    roomCode?: string;
+    groupName?: string;
   } | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [callStats, setCallStats] = useState<NeuralCallQualityStats | null>(null);
+  const [callReactions, setCallReactions] = useState<CallReactionEvent[]>([]);
+  const [callChatMessages, setCallChatMessages] = useState<CallChatMessage[]>([]);
+  const [callNotice, setCallNotice] = useState<string | null>(null);
+  const callNoticeTimerRef = useRef<number | null>(null);
+  const showCallNotice = (msg: string) => {
+    setCallNotice(msg);
+    if (callNoticeTimerRef.current !== null) {
+      window.clearTimeout(callNoticeTimerRef.current);
+    }
+    callNoticeTimerRef.current = window.setTimeout(() => {
+      setCallNotice(null);
+      callNoticeTimerRef.current = null;
+    }, 3200);
+  };
+  const callReactionTimersRef = useRef<number[]>([]);
+  const activeCallRef = useRef<ActiveCallState | null>(null);
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+  const incomingCallRef = useRef<typeof incomingCall>(null);
+  useEffect(() => {
+    incomingCallRef.current = incomingCall;
+  }, [incomingCall]);
+  const callCodeListenersRef = useRef<
+    Set<
+      (data: {
+        callId: string;
+        roomCode?: string;
+        fromPeerId: string;
+        userId?: string;
+        packet: string;
+      }) => void
+    >
+  >(new Set());
+  const subscribeCallCodeFrame = useCallback(
+    (
+      listener: (data: {
+        callId: string;
+        roomCode?: string;
+        fromPeerId: string;
+        userId?: string;
+        packet: string;
+      }) => void
+    ) => {
+      callCodeListenersRef.current.add(listener);
+      return () => {
+        callCodeListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+  const latencySamplesRef = useRef<Record<string, number[]>>({});
 
   const peerId = useMemo(() => getOrCreatePeerId(), []);
   const meshRef = useRef<RealtimeMeshClient | null>(null);
 
   const snapshot = activeAccountId ? vaultAccounts[activeAccountId] || null : null;
   const snapshotRef = useRef<LocalAppSnapshot | null>(null);
-  const activeSectionRef = useRef<ActiveSection>('profile');
+  const activeSectionRef = useRef<ActiveSection>('chat');
   const activeRoomCodeRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -237,54 +474,10 @@ export default function App() {
     activeSectionRef.current = activeSection;
   }, [activeSection]);
 
+  const activeAccountIdRef = useRef<string | null>(null);
   useEffect(() => {
-    const handleFsChange = () => {
-      const doc = document as Document & { webkitFullscreenElement?: Element | null };
-      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', handleFsChange);
-    document.addEventListener('webkitfullscreenchange', handleFsChange);
-    return () => {
-      document.removeEventListener('fullscreenchange', handleFsChange);
-      document.removeEventListener('webkitfullscreenchange', handleFsChange);
-    };
-  }, []);
-
-  const handleToggleFullscreen = useCallback(async () => {
-    const doc = document as Document & {
-      webkitFullscreenElement?: Element | null;
-      webkitExitFullscreen?: () => Promise<void> | void;
-    };
-    const el = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => Promise<void> | void;
-    };
-
-    try {
-      if (document.fullscreenElement || doc.webkitFullscreenElement) {
-        if (document.exitFullscreen) {
-          await document.exitFullscreen();
-        } else if (doc.webkitExitFullscreen) {
-          await doc.webkitExitFullscreen();
-        }
-        setIsFullscreen(false);
-      } else if (el.requestFullscreen) {
-        try {
-          await el.requestFullscreen({ navigationUI: 'hide' });
-        } catch {
-          await el.requestFullscreen();
-        }
-        setIsFullscreen(true);
-      } else if (el.webkitRequestFullscreen) {
-        await el.webkitRequestFullscreen();
-        setIsFullscreen(true);
-      } else {
-        setIsFullscreen((prev) => !prev);
-      }
-    } catch {
-      // Iframes may restrict native Fullscreen API; fallback CSS edge-to-edge fullscreen fills 100dvh cleanly
-      setIsFullscreen((prev) => !prev);
-    }
-  }, []);
+    activeAccountIdRef.current = activeAccountId;
+  }, [activeAccountId]);
 
   const setSnapshot = useCallback(
     (
@@ -294,7 +487,7 @@ export default function App() {
         | ((prev: LocalAppSnapshot | null) => LocalAppSnapshot | null)
     ) => {
       setVaultAccounts((prevVault) => {
-        const currentId = activeAccountId || Object.keys(prevVault)[0];
+        const currentId = activeAccountIdRef.current || Object.keys(prevVault)[0];
         if (!currentId) return prevVault;
         const prevSnap = prevVault[currentId] || null;
         const nextSnap = typeof updater === 'function' ? updater(prevSnap) : updater;
@@ -308,99 +501,251 @@ export default function App() {
         };
       });
     },
-    [activeAccountId]
+    []
   );
 
   // Initial load from DeviceVault + URL query checks (?autostart=1 or ?code=...)
   useEffect(() => {
     let mounted = true;
-    loadDeviceVault().then((vault) => {
-      if (!mounted) return;
-      const normalizedAccounts: Record<string, LocalAppSnapshot> = {};
+    loadDeviceVault()
+      .catch(() => null)
+      .then((vault) => {
+        if (!mounted) return;
+        const normalizedAccounts: Record<string, LocalAppSnapshot> = {};
 
-      if (vault && Object.keys(vault.accounts).length > 0) {
-        for (const [id, snap] of Object.entries(vault.accounts)) {
-          if (id === 'user-draft' || snap.currentUser?.id === 'user-draft') continue;
-          normalizedAccounts[id] = normalizeLoadedSnapshot(snap);
+        if (vault && Object.keys(vault.accounts).length > 0) {
+          for (const [id, snap] of Object.entries(vault.accounts)) {
+            if (id === 'user-draft' || snap.currentUser?.id === 'user-draft') continue;
+            normalizedAccounts[id] = normalizeLoadedSnapshot(snap);
+          }
         }
-      }
 
-      const realIds = Object.keys(normalizedAccounts);
-      const params = new URLSearchParams(window.location.search);
-      const urlCode = params.get('code');
-      const autostart = params.get('autostart') === '1';
-
-      if (urlCode) {
-        setInviteRoomCode(normalizeRoomCode(urlCode) || DEFAULT_ROOM_CODE);
-      }
-
-      if (realIds.length > 0) {
-        setHasSavedDeviceAccount(true);
-        const chosenId =
-          vault?.activeAccountId && normalizedAccounts[vault.activeAccountId]
-            ? vault.activeAccountId
-            : realIds[0];
-        const active = normalizedAccounts[chosenId];
+        const realIds = Object.keys(normalizedAccounts);
+        const params = new URLSearchParams(window.location.search);
+        const urlCode = params.get('code');
+        const autostart = params.get('autostart') === '1';
 
         if (urlCode) {
-          const cleanCode = normalizeRoomCode(urlCode);
-          if (cleanCode && !active.groups[cleanCode]) {
-            active.groups[cleanCode] = {
-              roomCode: cleanCode,
-              kind: 'group',
-              name: `Grupo ${cleanCode}`,
-              description: 'Grupo conectado por código de acesso.',
-              avatarUrl: '',
-              creatorId: active.currentUser.id,
-              hostPeerId: peerId,
-              accentColor: 'blue',
-              wallpaper: 'minimal',
-              allowMedia: true,
-              allowCalls: true,
-              requireApproval: false,
-              createdAt: Date.now(),
-            };
-            active.messagesByRoom[cleanCode] = [];
-          }
-          if (cleanCode) active.activeRoomCode = cleanCode;
-          setHasEnteredApp(true);
-        } else if (autostart || Boolean(vault)) {
-          setHasEnteredApp(true);
+          setInviteRoomCode(normalizeRoomCode(urlCode) || DEFAULT_ROOM_CODE);
         }
 
-        setVaultAccounts(normalizedAccounts);
-        setActiveAccountId(chosenId);
-        setViewedProfileId(active.currentUser.id);
-        setActiveSection('profile');
-      } else {
-        // Fresh device with zero real accounts yet: keep user on AccessGate
-        setHasSavedDeviceAccount(false);
-        const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
-        setVaultAccounts({ [fresh.currentUser.id]: fresh });
-        setActiveAccountId(fresh.currentUser.id);
-        setViewedProfileId(fresh.currentUser.id);
-        setActiveSection('profile');
-        setHasEnteredApp(false);
-      }
-    });
+        if (realIds.length > 0) {
+          setHasSavedDeviceAccount(true);
+          const chosenId =
+            vault?.activeAccountId && normalizedAccounts[vault.activeAccountId]
+              ? vault.activeAccountId
+              : realIds[0];
+          const active = normalizedAccounts[chosenId];
+
+          if (urlCode) {
+            const cleanCode = normalizeRoomCode(urlCode);
+            if (cleanCode && !active.groups[cleanCode]) {
+              active.groups[cleanCode] = {
+                roomCode: cleanCode,
+                kind: 'group',
+                name: `Grupo ${cleanCode}`,
+                description: 'Grupo conectado por código de acesso.',
+                avatarUrl: '',
+                creatorId: '',
+                memberIds: [active.currentUser.id],
+                hostPeerId: peerId,
+                accentColor: 'emerald',
+                wallpaper: 'minimal',
+                allowMedia: true,
+                allowCalls: true,
+                requireApproval: false,
+                createdAt: Date.now(),
+              };
+              active.messagesByRoom[cleanCode] = [];
+            }
+            if (cleanCode) active.activeRoomCode = cleanCode;
+            setHasEnteredApp(true);
+          } else if (autostart || Boolean(vault)) {
+            setHasEnteredApp(true);
+          }
+
+          const restoredToken = active.authToken || null;
+          authTokenRef.current = restoredToken;
+          setAuthToken(restoredToken);
+          setVaultAccounts(normalizedAccounts);
+          setActiveAccountId(chosenId);
+          setViewedProfileId(active.currentUser.id);
+          setActiveSection(
+            urlCode
+              ? 'chat'
+              : autostart
+              ? 'chat'
+              : resolveStartSection(active.settings.startView)
+          );
+          if (urlCode) setMobileChatScreen('thread');
+        } else if (autostart) {
+          const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
+          const demoId = `user-guest-${Date.now().toString(36)}`;
+          const demoUser: UserProfile = {
+            ...fresh.currentUser,
+            id: demoId,
+            name: 'Você no Pappo®',
+            handle: 'pappo_user',
+            quickStatus: 'Disponível',
+          };
+          const { [fresh.currentUser.id]: _droppedSeedSelf, ...otherProfiles } = fresh.profiles;
+          const guestSnap: LocalAppSnapshot = {
+            ...fresh,
+            currentUser: demoUser,
+            profiles: {
+              ...otherProfiles,
+              [demoId]: demoUser,
+            },
+          };
+          setHasSavedDeviceAccount(false);
+          setVaultAccounts({ [demoId]: guestSnap });
+          setActiveAccountId(demoId);
+          setViewedProfileId(demoId);
+          setActiveSection('chat');
+          setHasEnteredApp(true);
+        } else {
+          // Fresh device with zero real accounts yet: keep user on AccessGate
+          setHasSavedDeviceAccount(false);
+          const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
+          setVaultAccounts({ [fresh.currentUser.id]: fresh });
+          setActiveAccountId(fresh.currentUser.id);
+          setViewedProfileId(fresh.currentUser.id);
+          setActiveSection('chat');
+          setHasEnteredApp(false);
+        }
+      });
 
     return () => {
       mounted = false;
     };
   }, [peerId]);
 
-  // Apply Dark / Light class to <html>
-  useEffect(() => {
-    const theme = snapshot?.settings.theme ?? 'dark';
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  }, [snapshot?.settings.theme]);
+  // Reactive viewport & touch detection for automatic PC / Mobile mode
+  const [viewportInfo, setViewportInfo] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    coarse:
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: coarse)').matches
+        : false,
+  }));
 
-  // Persist entire DeviceVault locally only for real authenticated/created accounts
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: coarse)')
+        : null;
+    const update = () => {
+      setViewportInfo({
+        width: window.innerWidth,
+        coarse: Boolean(mq?.matches),
+      });
+    };
+    window.addEventListener('resize', update);
+    mq?.addEventListener?.('change', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      mq?.removeEventListener?.('change', update);
+    };
+  }, []);
+
+  const effectiveLayoutMode = useMemo(
+    () =>
+      resolveEffectiveLayoutMode(
+        uiSettings.layoutMode,
+        viewportInfo.width,
+        viewportInfo.coarse
+      ),
+    [uiSettings.layoutMode, viewportInfo.width, viewportInfo.coarse]
+  );
+  const isMobileLayout = effectiveLayoutMode === 'mobile';
+  const { isKeyboardOpen } = useVisualViewport(isMobileLayout);
+  const incomingCodeAssemblerRef = useRef(new CodeChunkAssembler());
+  const fetchedMediaIdsRef = useRef<Set<string>>(new Set());
+
+  // Apply Pappo® theme, accent, typography, motion, glass, and layout mode to <html>
+  useEffect(() => {
+    applyPappoSettingsToDom(uiSettings, effectiveLayoutMode, viewportInfo.coarse || isMobileLayout);
+    savePappoJson(PAPPO_SETTINGS_KEY, uiSettings);
+  }, [uiSettings, effectiveLayoutMode, viewportInfo.coarse, isMobileLayout]);
+
+  // Hydrate wallpapers & bubble styles from IndexedDB on mount (full-resolution safe)
+  useEffect(() => {
+    let cancelled = false;
+    loadPappoVisuals()
+      .then((stored) => {
+        if (cancelled) return;
+        if (stored && !pappoVisualsDirtyRef.current) {
+          setPappoWallpapers((prev) => ({ ...prev, ...stored.wallpapers }));
+          setPappoBubbleStyles((prev) => ({ ...prev, ...stored.bubbleStyles }));
+        }
+        pappoVisualsHydratedRef.current = true;
+      })
+      .catch(() => {
+        if (!cancelled) pappoVisualsHydratedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pappoVisualsHydratedRef.current) return;
+    pappoVisualsDirtyRef.current = true;
+    void savePappoVisuals(pappoWallpapers, pappoBubbleStyles);
+    const flushVisuals = () => flushPappoVisualsNow(pappoWallpapers, pappoBubbleStyles);
+    window.addEventListener('pagehide', flushVisuals);
+    window.addEventListener('beforeunload', flushVisuals);
+    return () => {
+      window.removeEventListener('pagehide', flushVisuals);
+      window.removeEventListener('beforeunload', flushVisuals);
+    };
+  }, [pappoWallpapers, pappoBubbleStyles]);
+
+  useEffect(() => {
+    savePappoJson(PAPPO_SNIPPETS_KEY, pappoSnippets);
+  }, [pappoSnippets]);
+
+  useEffect(() => {
+    savePappoJson(PAPPO_SCRATCH_NOTE_KEY, pappoScratchNote);
+  }, [pappoScratchNote]);
+
+  // Global keyboard shortcuts: Ctrl+K search conversations, Escape closes overlays
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setActiveSection('chat');
+        setMobileChatScreen('list');
+        window.setTimeout(() => sidebarSearchRef.current?.focus(), 20);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setActiveSection('chat');
+          setMobileChatScreen('list');
+        } else if (e.key === '2') {
+          e.preventDefault();
+          setActiveSection('users');
+        } else if (e.key === '3') {
+          e.preventDefault();
+          setActiveSection('calls');
+        } else if (e.key === '4') {
+          e.preventDefault();
+          setActiveSection('notifications');
+        }
+      } else if (e.key === 'Escape') {
+        setShowSettings(false);
+        setShowPappoProfileModal(false);
+        setShowRoomSwitcher(false);
+        setShowMobileHeaderMenu(false);
+        setShowDesktopHeaderMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Fast DeviceVault persistence + immediate flush on pagehide/beforeunload
   useEffect(() => {
     if (!hasEnteredApp || !activeAccountId || activeAccountId === 'user-draft') return;
     const realAccounts: Record<string, LocalAppSnapshot> = {};
@@ -409,11 +754,27 @@ export default function App() {
       realAccounts[id] = snap;
     }
     if (Object.keys(realAccounts).length === 0) return;
-    saveDeviceVault({
-      activeAccountId,
-      accounts: realAccounts,
-      updatedAt: Date.now(),
-    }).catch(() => {});
+    const flushNow = () => {
+      flushDeviceVaultNow({
+        activeAccountId,
+        accounts: realAccounts,
+        updatedAt: Date.now(),
+      });
+    };
+    const timer = window.setTimeout(() => {
+      saveDeviceVault({
+        activeAccountId,
+        accounts: realAccounts,
+        updatedAt: Date.now(),
+      }).catch(() => {});
+    }, 650);
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
   }, [vaultAccounts, activeAccountId, hasEnteredApp]);
 
   // Poll client RTT latency periodically
@@ -432,38 +793,112 @@ export default function App() {
         if (!prev) return prev;
         const nextProfiles = { ...prev.profiles };
         let changed = false;
+        const updatedOtherIds = new Set<string>();
         for (const prof of incoming) {
-          if (!prof || !prof.id || prof.id === prev.currentUser.id) continue;
+          if (!prof || !prof.id) continue;
+          if (prof.id === prev.currentUser.id) {
+            const nextSelf: UserProfile = {
+              ...prev.currentUser,
+              followerCount: prof.followerCount ?? prev.currentUser.followerCount,
+              isVerified: prof.isVerified || prev.currentUser.isVerified,
+              coverUrl: prof.coverUrl !== undefined ? prof.coverUrl : prev.currentUser.coverUrl,
+              coverPreset: prof.coverPreset || prev.currentUser.coverPreset,
+              coverPositionY: prof.coverPositionY ?? prev.currentUser.coverPositionY,
+              quickStatus: prof.quickStatus !== undefined ? prof.quickStatus : prev.currentUser.quickStatus,
+              status: prof.status || prev.currentUser.status,
+              bio: prof.bio !== undefined ? prof.bio : prev.currentUser.bio,
+              location: prof.location !== undefined ? prof.location : prev.currentUser.location,
+              email: prof.email !== undefined ? prof.email : prev.currentUser.email,
+              phone: prof.phone !== undefined ? prof.phone : prev.currentUser.phone,
+              links: prof.links !== undefined ? prof.links : prev.currentUser.links,
+              accentColor: prof.accentColor || prev.currentUser.accentColor,
+              avatarFrame: prof.avatarFrame || prev.currentUser.avatarFrame,
+            };
+            if (hasProfileChanged(prev.profiles[prof.id] || prev.currentUser, nextSelf)) {
+              changed = true;
+            }
+            nextProfiles[prof.id] = nextSelf;
+            continue;
+          }
           const existing = nextProfiles[prof.id];
-          if (
-            !existing ||
-            existing.name !== prof.name ||
-            existing.handle !== prof.handle ||
-            existing.avatarUrl !== prof.avatarUrl ||
-            existing.bio !== prof.bio ||
-            existing.accentColor !== prof.accentColor
-          ) {
+          if (hasProfileChanged(existing, prof)) {
             nextProfiles[prof.id] = {
               ...existing,
               ...prof,
               accentColor: prof.accentColor || existing?.accentColor || '#3b82f6',
             };
+            updatedOtherIds.add(prof.id);
             changed = true;
           }
         }
-        return changed ? { ...prev, profiles: nextProfiles } : prev;
+        if (!changed) return prev;
+        let nextGroups = prev.groups;
+        if (updatedOtherIds.size > 0) {
+          let groupsChanged = false;
+          const patchedGroups = { ...prev.groups };
+          for (const [code, grp] of Object.entries(patchedGroups)) {
+            if (grp.kind !== 'dm' || !grp.dmParticipantIds) continue;
+            const partnerId = grp.dmParticipantIds.find((id) => id !== prev.currentUser.id);
+            if (partnerId && updatedOtherIds.has(partnerId) && nextProfiles[partnerId]) {
+              const partner = nextProfiles[partnerId];
+              if (grp.name !== partner.name || grp.avatarUrl !== partner.avatarUrl) {
+                patchedGroups[code] = {
+                  ...grp,
+                  name: partner.name,
+                  avatarUrl: partner.avatarUrl,
+                };
+                groupsChanged = true;
+              }
+            }
+          }
+          if (groupsChanged) nextGroups = patchedGroups;
+        }
+        return {
+          ...prev,
+          currentUser: nextProfiles[prev.currentUser.id] || prev.currentUser,
+          profiles: nextProfiles,
+          groups: nextGroups,
+        };
       });
     },
     [setSnapshot]
   );
 
   const applyMeshEvent = useCallback(
-    (event: MeshEventPayload) => {
+    (event: MeshEventPayload, roomGroup?: GroupConfig) => {
       setSnapshot((prev) => {
         if (!prev) return prev;
 
+        const hydrateGroup = (
+          groups: Record<string, GroupConfig>,
+          profiles: Record<string, UserProfile>,
+          code: string
+        ): Record<string, GroupConfig> => {
+          if (!roomGroup) return groups;
+          const cleanCode = normalizeRoomCode(roomGroup.roomCode || code);
+          if (!cleanCode) return groups;
+          return {
+            ...groups,
+            [cleanCode]: mergeGroupConfigForUser(
+              groups[cleanCode],
+              { ...roomGroup, roomCode: cleanCode },
+              prev.currentUser.id,
+              profiles
+            ),
+          };
+        };
+
         if (event.kind === 'chat:message') {
-          const msg = event.message as ChatMessage;
+          const rawMsg = event.message as ChatMessage;
+          const msgCode = normalizeRoomCode(rawMsg.roomCode) || rawMsg.roomCode;
+          const msg: ChatMessage = {
+            ...rawMsg,
+            roomCode: msgCode,
+            reactions: rawMsg.reactions || {},
+            attachments: Array.isArray(rawMsg.attachments) ? rawMsg.attachments : [],
+            deliveredTo: Array.isArray(rawMsg.deliveredTo) ? rawMsg.deliveredTo : [],
+            readBy: Array.isArray(rawMsg.readBy) ? rawMsg.readBy : [],
+          };
           const existingList = prev.messagesByRoom[msg.roomCode] || [];
           const merged = mergeMessageHistory(existingList, [msg]);
           const mutedRooms = prev.settings.mutedRoomCodes || [];
@@ -478,129 +913,132 @@ export default function App() {
           ) {
             playUiChime('receive');
           }
+          const isViewingThisRoom =
+            activeSectionRef.current === 'chat' &&
+            activeRoomCodeRef.current === msg.roomCode;
           const nextUnread = !isBlockedSender
             ? recordUnreadMessage(
                 prev.unreadByRoom || {},
                 msg,
                 prev.currentUser.id,
                 activeRoomCodeRef.current,
-                activeSectionRef.current === 'chat'
+                isViewingThisRoom
               )
             : prev.unreadByRoom || {};
+
+          let nextProfiles = prev.profiles;
+          if (
+            msg.senderId !== 'system' &&
+            msg.senderId !== prev.currentUser.id &&
+            !nextProfiles[msg.senderId]
+          ) {
+            nextProfiles = {
+              ...nextProfiles,
+              [msg.senderId]: {
+                id: msg.senderId,
+                appId: generateAppUserId(),
+                name: msg.senderName,
+                handle: msg.senderHandle || 'usuario',
+                bio: '',
+                avatarUrl: msg.senderAvatar || '',
+                accentColor: msg.senderColor || '#18181b',
+                isPrivate: false,
+                joinedAt: msg.timestamp,
+              },
+            };
+          }
+
+          let nextGroups = hydrateGroup(prev.groups, nextProfiles, msg.roomCode);
+          if (
+            msg.roomCode.startsWith('DM-') &&
+            !nextGroups[msg.roomCode] &&
+            msg.senderId !== 'system'
+          ) {
+            const partnerId =
+              msg.senderId !== prev.currentUser.id ? msg.senderId : undefined;
+            if (partnerId) {
+              const partnerProf = nextProfiles[partnerId];
+              nextGroups = {
+                ...nextGroups,
+                [msg.roomCode]: {
+                  roomCode: msg.roomCode,
+                  kind: 'dm',
+                  dmParticipantIds: [prev.currentUser.id, partnerId],
+                  memberIds: [prev.currentUser.id, partnerId],
+                  name: partnerProf?.name || msg.senderName,
+                  description: `Conversa privada 1-a-1 com @${partnerProf?.handle || msg.senderHandle || 'usuario'}`,
+                  avatarUrl: partnerProf?.avatarUrl || msg.senderAvatar || '',
+                  creatorId: partnerId,
+                  hostPeerId: '',
+                  accentColor: 'emerald',
+                  wallpaper: 'minimal',
+                  allowMedia: true,
+                  allowCalls: true,
+                  requireApproval: false,
+                  createdAt: msg.timestamp,
+                },
+              };
+            }
+          }
+
+          const finalMsgs =
+            isViewingThisRoom && msg.senderId !== prev.currentUser.id && !msg.systemEvent
+              ? mergeChatDeliveryOrRead(
+                  merged,
+                  [msg.id],
+                  prev.currentUser.id,
+                  prev.settings.showReadReceipts ? 'read' : 'delivery'
+                )
+              : merged;
+
           return {
             ...prev,
+            groups: nextGroups,
+            profiles: nextProfiles,
             messagesByRoom: {
               ...prev.messagesByRoom,
-              [msg.roomCode]: merged,
+              [msg.roomCode]: finalMsgs,
             },
             unreadByRoom: nextUnread,
           };
         }
 
-        if (event.kind === 'chat:edit') {
-          const list = prev.messagesByRoom[event.roomCode] || [];
+        if (isChatMessageMutationEventKind(event.kind)) {
+          const roomCode =
+            normalizeRoomCode(
+              (event as { roomCode?: string }).roomCode || prev.activeRoomCode || DEFAULT_ROOM_CODE
+            ) ||
+            prev.activeRoomCode ||
+            DEFAULT_ROOM_CODE;
+          const nextGroups = hydrateGroup(prev.groups, prev.profiles, roomCode);
+          const list = prev.messagesByRoom[roomCode] || [];
           return {
             ...prev,
+            groups: nextGroups,
             messagesByRoom: {
               ...prev.messagesByRoom,
-              [event.roomCode]: list.map((m) =>
-                m.id === event.messageId
-                  ? { ...m, text: event.newText, editedAt: event.editedAt }
-                  : m
+              [roomCode]: applyChatEventToMessages(
+                list,
+                event as Record<string, unknown>,
+                roomCode
               ),
-            },
-          };
-        }
-
-        if (event.kind === 'chat:delete') {
-          const list = prev.messagesByRoom[event.roomCode] || [];
-          return {
-            ...prev,
-            messagesByRoom: {
-              ...prev.messagesByRoom,
-              [event.roomCode]: list.filter((m) => m.id !== event.messageId),
-            },
-          };
-        }
-
-        if (event.kind === 'chat:reaction') {
-          const roomCode = prev.activeRoomCode || DEFAULT_ROOM_CODE;
-          const list = prev.messagesByRoom[roomCode] || [];
-          const updated = list.map((m) => {
-            if (m.id !== event.messageId) return m;
-            const currentUsers = m.reactions[event.emoji] || [];
-            const exists = currentUsers.includes(event.userId);
-            const nextUsers = exists
-              ? currentUsers.filter((id) => id !== event.userId)
-              : [...currentUsers, event.userId];
-            return {
-              ...m,
-              reactions: {
-                ...m.reactions,
-                [event.emoji]: nextUsers,
-              },
-            };
-          });
-          return {
-            ...prev,
-            messagesByRoom: {
-              ...prev.messagesByRoom,
-              [roomCode]: updated,
-            },
-          };
-        }
-
-        if (event.kind === 'chat:pin') {
-          const roomCode = prev.activeRoomCode || DEFAULT_ROOM_CODE;
-          const list = prev.messagesByRoom[roomCode] || [];
-          return {
-            ...prev,
-            messagesByRoom: {
-              ...prev.messagesByRoom,
-              [roomCode]: list.map((m) =>
-                m.id === event.messageId ? { ...m, pinned: event.pinned } : m
-              ),
-            },
-          };
-        }
-
-        if (event.kind === 'chat:poll-vote') {
-          const roomCode = prev.activeRoomCode || DEFAULT_ROOM_CODE;
-          const list = prev.messagesByRoom[roomCode] || [];
-          return {
-            ...prev,
-            messagesByRoom: {
-              ...prev.messagesByRoom,
-              [roomCode]: list.map((m) => {
-                if (m.id !== event.messageId || !m.poll) return m;
-                return {
-                  ...m,
-                  poll: {
-                    ...m.poll,
-                    options: m.poll.options.map((opt) => {
-                      const cleaned = opt.voterIds.filter((id) => id !== event.userId);
-                      if (opt.id === event.optionId) {
-                        return { ...opt, voterIds: [...cleaned, event.userId] };
-                      }
-                      return { ...opt, voterIds: cleaned };
-                    }),
-                  },
-                };
-              }),
             },
           };
         }
 
         if (event.kind === 'group:config') {
           const cfg = event.config as GroupConfig;
+          const cleanCode = normalizeRoomCode(cfg.roomCode) || cfg.roomCode;
           return {
             ...prev,
             groups: {
               ...prev.groups,
-              [cfg.roomCode]: {
-                ...cfg,
-                kind: cfg.kind || 'group',
-              },
+              [cleanCode]: mergeGroupConfigForUser(
+                prev.groups[cleanCode],
+                { ...cfg, roomCode: cleanCode },
+                prev.currentUser.id,
+                prev.profiles
+              ),
             },
           };
         }
@@ -614,12 +1052,23 @@ export default function App() {
               generateAppUserId(),
             accentColor: event.profile.accentColor || '#3b82f6',
           };
+          const nextGroups = applyProfileUpdateToGroups(prev.groups, incoming, prev.currentUser.id);
+          const nextCurrentUser =
+            incoming.id === prev.currentUser.id
+              ? {
+                  ...prev.currentUser,
+                  ...incoming,
+                  isVerified: incoming.isVerified || prev.currentUser.isVerified,
+                }
+              : prev.currentUser;
           return {
             ...prev,
+            currentUser: nextCurrentUser,
             profiles: {
               ...prev.profiles,
-              [incoming.id]: incoming,
+              [incoming.id]: incoming.id === prev.currentUser.id ? nextCurrentUser : incoming,
             },
+            groups: nextGroups,
           };
         }
 
@@ -651,7 +1100,13 @@ export default function App() {
               ? (event.post as SocialPost).repostedBy
               : [],
           };
-          if (prev.posts.some((p) => p.id === post.id)) return prev;
+          const existingIdx = prev.posts.findIndex((p) => p.id === post.id);
+          if (existingIdx >= 0) {
+            return {
+              ...prev,
+              posts: prev.posts.map((p) => (p.id === post.id ? post : p)),
+            };
+          }
           return {
             ...prev,
             posts: [post, ...prev.posts],
@@ -682,16 +1137,25 @@ export default function App() {
 
         if (event.kind === 'social:post-like') {
           const isCurrentUserAction = event.userId === prev.currentUser.id;
+          const authoritativeLikes = Array.isArray(event.likedBy) ? event.likedBy : null;
           const currentLikes = new Set(prev.likedPostIds || []);
           if (isCurrentUserAction) {
-            if (currentLikes.has(event.postId)) currentLikes.delete(event.postId);
-            else currentLikes.add(event.postId);
+            if (authoritativeLikes) {
+              if (authoritativeLikes.includes(prev.currentUser.id)) currentLikes.add(event.postId);
+              else currentLikes.delete(event.postId);
+            } else {
+              if (currentLikes.has(event.postId)) currentLikes.delete(event.postId);
+              else currentLikes.add(event.postId);
+            }
           }
           return {
             ...prev,
             likedPostIds: isCurrentUserAction ? Array.from(currentLikes) : prev.likedPostIds,
             posts: prev.posts.map((p) => {
               if (p.id !== event.postId) return p;
+              if (authoritativeLikes) {
+                return { ...p, likedBy: authoritativeLikes };
+              }
               const liked = p.likedBy.includes(event.userId);
               return {
                 ...p,
@@ -704,10 +1168,14 @@ export default function App() {
         }
 
         if (event.kind === 'social:repost') {
+          const authoritativeReposts = Array.isArray(event.repostedBy) ? event.repostedBy : null;
           return {
             ...prev,
             posts: prev.posts.map((p) => {
               if (p.id !== event.postId) return p;
+              if (authoritativeReposts) {
+                return { ...p, repostedBy: authoritativeReposts };
+              }
               const currentReposts = p.repostedBy || [];
               const already = currentReposts.includes(event.userId);
               return {
@@ -732,6 +1200,61 @@ export default function App() {
           };
         }
 
+        if (event.kind === 'social:comment-like') {
+          return {
+            ...prev,
+            posts: prev.posts.map((p) => {
+              if (p.id !== event.postId) return p;
+              return {
+                ...p,
+                comments: p.comments.map((c) =>
+                  c.id === event.commentId
+                    ? { ...c, likedBy: toggleCommentLike(c.likedBy, event.userId) }
+                    : c
+                ),
+              };
+            }),
+          };
+        }
+
+        if (event.kind === 'social:comment-delete') {
+          return {
+            ...prev,
+            posts: prev.posts.map((p) => {
+              if (p.id !== event.postId) return p;
+              return {
+                ...p,
+                comments: p.comments.filter((c) => c.id !== event.commentId),
+                pinnedCommentIds: (p.pinnedCommentIds || []).filter(
+                  (id) => id !== event.commentId
+                ),
+              };
+            }),
+          };
+        }
+
+        if (event.kind === 'social:comment-pin') {
+          return {
+            ...prev,
+            posts: prev.posts.map((p) =>
+              p.id === event.postId
+                ? { ...p, pinnedCommentIds: event.pinnedCommentIds }
+                : p
+            ),
+          };
+        }
+
+        if (event.kind === 'social:post-settings') {
+          return {
+            ...prev,
+            posts: prev.posts.map((p) =>
+              p.id === event.postId
+                ? { ...p, commentsDisabled: event.commentsDisabled }
+                : p
+            ),
+          };
+        }
+
         if (event.kind === 'social:story') {
           const st = event.story as StoryItem;
           if (prev.stories.some((s) => s.id === st.id)) return prev;
@@ -750,13 +1273,12 @@ export default function App() {
 
         if (event.kind === 'social:follow-request') {
           const rel = event.relation as FollowRelation;
-          const exists = prev.followRelations.some(
-            (r) => r.fromUserId === rel.fromUserId && r.toUserId === rel.toUserId
+          const filtered = prev.followRelations.filter(
+            (r) => !(r.fromUserId === rel.fromUserId && r.toUserId === rel.toUserId)
           );
-          if (exists) return prev;
           return {
             ...prev,
-            followRelations: [...prev.followRelations, rel],
+            followRelations: [...filtered, rel],
           };
         }
 
@@ -773,11 +1295,140 @@ export default function App() {
                 : prev.followRelations.filter(
                     (r) => !(r.fromUserId === event.fromUserId && r.toUserId === event.toUserId)
                   ),
+            notifications:
+              event.status === 'rejected'
+                ? (prev.notifications || []).filter(
+                    (n) =>
+                      !(
+                        n.type === 'follow' &&
+                        n.fromUserId === event.fromUserId &&
+                        event.toUserId === prev.currentUser.id &&
+                        !n.read
+                      )
+                  )
+                : prev.notifications,
+          };
+        }
+
+        if (event.kind === 'social:notification') {
+          const notif = event.notification as NotificationItem;
+          if (!shouldNotifyFromUser(prev.settings.mutedNotificationUserIds, notif.fromUserId)) {
+            return prev;
+          }
+          const current = prev.notifications || [];
+          if (current.some((n) => n.id === notif.id)) return prev;
+          return {
+            ...prev,
+            notifications: [notif, ...current].slice(0, 100),
           };
         }
 
         return prev;
       });
+
+      if (
+        event.kind === 'social:post' ||
+        event.kind === 'social:post-edit' ||
+        event.kind === 'social:post-delete' ||
+        event.kind === 'social:post-like' ||
+        event.kind === 'social:repost' ||
+        event.kind === 'social:post-comment' ||
+        event.kind === 'social:comment-like' ||
+        event.kind === 'social:comment-delete' ||
+        event.kind === 'social:comment-pin' ||
+        event.kind === 'social:post-settings'
+      ) {
+        setViewedProfileCache((prev) => {
+          if (Object.keys(prev).length === 0) return prev;
+          const next: Record<string, SocialPost[]> = {};
+          for (const [uid, list] of Object.entries(prev)) {
+            if (event.kind === 'social:post') {
+              const incoming = {
+                ...(event.post as SocialPost),
+                repostedBy: Array.isArray((event.post as SocialPost).repostedBy)
+                  ? (event.post as SocialPost).repostedBy
+                  : [],
+              };
+              if (incoming.authorId === uid) {
+                const exists = list.some((p) => p.id === incoming.id);
+                next[uid] = exists
+                  ? list.map((p) => (p.id === incoming.id ? incoming : p))
+                  : [incoming, ...list];
+              } else {
+                next[uid] = list;
+              }
+              continue;
+            }
+            if (event.kind === 'social:post-delete') {
+              next[uid] = list.filter((p) => p.id !== event.postId);
+              continue;
+            }
+            next[uid] = list.map((p) => {
+              if (p.id !== event.postId) return p;
+              if (event.kind === 'social:post-edit') {
+                return { ...p, ...(event.patch as Partial<SocialPost>), editedAt: event.editedAt };
+              }
+              if (event.kind === 'social:post-like') {
+                if (Array.isArray(event.likedBy)) {
+                  return { ...p, likedBy: event.likedBy };
+                }
+                const liked = p.likedBy.includes(event.userId);
+                return {
+                  ...p,
+                  likedBy: liked
+                    ? p.likedBy.filter((id) => id !== event.userId)
+                    : [...p.likedBy, event.userId],
+                };
+              }
+              if (event.kind === 'social:repost') {
+                if (Array.isArray(event.repostedBy)) {
+                  return { ...p, repostedBy: event.repostedBy };
+                }
+                const cur = p.repostedBy || [];
+                const already = cur.includes(event.userId);
+                return {
+                  ...p,
+                  repostedBy: already
+                    ? cur.filter((id) => id !== event.userId)
+                    : [...cur, event.userId],
+                };
+              }
+              if (event.kind === 'social:post-comment') {
+                const cmt = event.comment as SocialPost['comments'][number];
+                if (p.comments.some((c) => c.id === cmt.id)) return p;
+                return { ...p, comments: [...p.comments, cmt] };
+              }
+              if (event.kind === 'social:comment-like') {
+                return {
+                  ...p,
+                  comments: p.comments.map((c) =>
+                    c.id === event.commentId
+                      ? { ...c, likedBy: toggleCommentLike(c.likedBy, event.userId) }
+                      : c
+                  ),
+                };
+              }
+              if (event.kind === 'social:comment-delete') {
+                return {
+                  ...p,
+                  comments: p.comments.filter((c) => c.id !== event.commentId),
+                  pinnedCommentIds: (p.pinnedCommentIds || []).filter(
+                    (id) => id !== event.commentId
+                  ),
+                };
+              }
+              if (event.kind === 'social:comment-pin') {
+                return { ...p, pinnedCommentIds: event.pinnedCommentIds };
+              }
+              if (event.kind === 'social:post-settings') {
+                return { ...p, commentsDisabled: event.commentsDisabled };
+              }
+              return p;
+            });
+          }
+          return next;
+        });
+      }
     },
     [setSnapshot]
   );
@@ -810,17 +1461,109 @@ export default function App() {
     []
   );
 
-  // Clear unread counter when viewing the active conversation in Chat
+  // Sync notification/privacy preferences to server so background push respects DND/mute/block rules
+  const pushPrefsKey = snapshot
+    ? JSON.stringify({
+        dndMode: Boolean(snapshot.settings.dndMode),
+        mutedRoomCodes: snapshot.settings.mutedRoomCodes || [],
+        mutedNotificationUserIds: snapshot.settings.mutedNotificationUserIds || [],
+        blockedUserIds: snapshot.settings.blockedUserIds || [],
+      })
+    : '';
+  const lastSyncedPushPrefsRef = useRef('');
+  useEffect(() => {
+    if (!hasEnteredApp || !authToken || !pushPrefsKey) return;
+    if (lastSyncedPushPrefsRef.current === pushPrefsKey) return;
+    const isInitial = !lastSyncedPushPrefsRef.current;
+    lastSyncedPushPrefsRef.current = pushPrefsKey;
+    if (isInitial) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const parsed = JSON.parse(pushPrefsKey) as Partial<LocalAppSnapshot['settings']>;
+        void syncAccountToServer({ settings: parsed });
+      } catch {
+        // ignore
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [hasEnteredApp, authToken, pushPrefsKey, syncAccountToServer]);
+
+  // Clear typing indicators & timers when switching rooms
+  useEffect(() => {
+    setTypingUsers({});
+    for (const timer of Object.values(typingTimersRef.current)) {
+      window.clearTimeout(timer);
+    }
+    typingTimersRef.current = {};
+  }, [activeRoomCode]);
+
+  // Clear unread counter and emit read/delivery receipts when viewing the active conversation in Chat
   useEffect(() => {
     if (activeSection !== 'chat' || !activeRoomCode) return;
-    setSnapshot((prev) => {
-      if (!prev || !prev.unreadByRoom || !(activeRoomCode in prev.unreadByRoom)) return prev;
-      return {
-        ...prev,
-        unreadByRoom: clearRoomUnread(prev.unreadByRoom, activeRoomCode),
-      };
-    });
-  }, [activeSection, activeRoomCode, setSnapshot]);
+    const snap = snapshotRef.current;
+    if (!snap) return;
+
+    const uid = snap.currentUser.id;
+    const receiptKind: 'read' | 'delivery' = snap.settings.showReadReceipts ? 'read' : 'delivery';
+    const roomMsgs = snap.messagesByRoom[activeRoomCode] || [];
+    const ackIds = roomMsgs
+      .filter(
+        (m) =>
+          m.senderId !== uid &&
+          !m.systemEvent &&
+          (receiptKind === 'read'
+            ? !(m.readBy || []).includes(uid)
+            : !(m.deliveredTo || []).includes(uid))
+      )
+      .map((m) => m.id);
+
+    const hasUnread = Boolean(snap.unreadByRoom && activeRoomCode in snap.unreadByRoom);
+    if (hasUnread || ackIds.length > 0) {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextUnread =
+          prev.unreadByRoom && activeRoomCode in prev.unreadByRoom
+            ? clearRoomUnread(prev.unreadByRoom, activeRoomCode)
+            : prev.unreadByRoom;
+        const prevRoomMsgs = prev.messagesByRoom[activeRoomCode] || [];
+        const nextRoomMsgs =
+          ackIds.length > 0
+            ? mergeChatDeliveryOrRead(prevRoomMsgs, ackIds, uid, receiptKind)
+            : prevRoomMsgs;
+        return {
+          ...prev,
+          unreadByRoom: nextUnread,
+          messagesByRoom:
+            nextRoomMsgs !== prevRoomMsgs
+              ? { ...prev.messagesByRoom, [activeRoomCode]: nextRoomMsgs }
+              : prev.messagesByRoom,
+        };
+      });
+    }
+
+    if (ackIds.length > 0) {
+      const grp = snap.groups[activeRoomCode];
+      const targetUserIds = grp
+        ? Array.from(
+            new Set([
+              ...(grp.dmParticipantIds || []),
+              ...(grp.memberIds || []),
+              ...(grp.adminIds || []),
+              ...(grp.creatorId ? [grp.creatorId] : []),
+            ])
+          ).filter((id) => id && id !== uid)
+        : undefined;
+      meshRef.current?.sendMeshEvent(
+        {
+          kind: receiptKind === 'read' ? 'chat:read' : 'chat:delivery',
+          roomCode: activeRoomCode,
+          messageIds: ackIds,
+          userId: uid,
+        },
+        grp ? { targetUserIds, roomGroup: grp } : undefined
+      );
+    }
+  }, [activeSection, activeRoomCode, snapshot?.messagesByRoom[activeRoomCode || '']?.length, setSnapshot]);
 
   // On-demand profile post loader & automatic viewer cache eviction on profile exit
   useEffect(() => {
@@ -842,7 +1585,11 @@ export default function App() {
       evictOtherProfileCache(prev, viewedProfileId, currentUserId)
     );
 
-    fetch(`/api/posts?authorId=${encodeURIComponent(viewedProfileId)}`)
+    const headers = authTokenRef.current
+      ? { Authorization: `Bearer ${authTokenRef.current}` }
+      : undefined;
+
+    fetch(`/api/posts?authorId=${encodeURIComponent(viewedProfileId)}`, { headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ok?: boolean; posts?: SocialPost[] } | null) => {
         if (cancelled) return;
@@ -856,7 +1603,7 @@ export default function App() {
         }
         setViewedProfileCache({
           [viewedProfileId]: Array.from(byId.values()).sort(
-            (a, b) => b.timestamp - a.timestamp
+            (a, b) => a.timestamp - b.timestamp
           ),
         });
       })
@@ -874,13 +1621,326 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [hasEnteredApp, activeSection, viewedProfileId, currentUserId]);
+  }, [hasEnteredApp, activeSection, viewedProfileId, currentUserId, snapshot?.followRelations.length]);
+
+  const postChatEventToServer = useCallback(
+    async (
+      event: MeshEventPayload,
+      meta?: { targetUserIds?: string[]; roomGroup?: GroupConfig; eventId?: string }
+    ) => {
+      try {
+        const token = authTokenRef.current;
+        if (!token) return;
+        await fetch('/api/chat/events', {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            eventId: meta?.eventId,
+            originPeerId: peerId,
+            event,
+            targetUserIds: meta?.targetUserIds,
+            roomGroup: meta?.roomGroup,
+          }),
+        });
+      } catch {
+        // Offline fallback continues locally via DeviceVault + WS reconnect
+      }
+    },
+    [peerId]
+  );
+
+  const sendAndPersistChatEvent = useCallback(
+    (
+      event: MeshEventPayload,
+      meta?: { targetUserIds?: string[]; roomGroup?: GroupConfig }
+    ) => {
+      const wsReady = Boolean(meshRef.current?.isConnected());
+      const eventId = meshRef.current?.sendMeshEvent(event, meta);
+      if (shouldRunHttpSaveFallback(wsReady, false) && !wsReady) {
+        void postChatEventToServer(event, { ...meta, eventId });
+        return;
+      }
+      // Guarantee unified send = save + real-time sync even on half-open mobile/iOS sockets:
+      // if server mesh:ack does not arrive within 550ms, persist via idempotent HTTP POST.
+      if (eventId && meshRef.current) {
+        void meshRef.current.waitForEventAck(eventId, 550).then((acked) => {
+          if (shouldRunHttpSaveFallback(true, acked)) {
+            void postChatEventToServer(event, { ...meta, eventId });
+          }
+        });
+      }
+    },
+    [postChatEventToServer]
+  );
+
+  const syncServerFeed = useCallback(
+    async (tokenOverride?: string | null) => {
+      const token = tokenOverride ?? authTokenRef.current;
+      try {
+        if (!token) {
+          const [dirRes, postsRes, storiesRes] = await Promise.all([
+            fetch('/api/directory'),
+            fetch('/api/posts?limit=120'),
+            fetch('/api/stories'),
+          ]);
+          const [dirData, postsData, storiesData] = await Promise.all([
+            dirRes.ok ? (dirRes.json() as Promise<{ profiles?: UserProfile[] }>) : null,
+            postsRes.ok ? (postsRes.json() as Promise<{ posts?: SocialPost[] }>) : null,
+            storiesRes.ok ? (storiesRes.json() as Promise<{ stories?: StoryItem[] }>) : null,
+          ]);
+          if (Array.isArray(dirData?.profiles)) {
+            mergeDirectoryProfiles(dirData.profiles);
+          }
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const postMap = new Map<string, SocialPost>();
+            for (const p of prev.posts) {
+              postMap.set(p.id, { ...p, repostedBy: p.repostedBy || [] });
+            }
+            for (const p of postsData?.posts || []) {
+              postMap.set(p.id, { ...p, repostedBy: p.repostedBy || [] });
+            }
+            const storyMap = new Map<string, StoryItem>();
+            for (const s of [...prev.stories, ...(storiesData?.stories || [])]) {
+              storyMap.set(s.id, s);
+            }
+            return {
+              ...prev,
+              posts: Array.from(postMap.values()).sort((a, b) => b.timestamp - a.timestamp),
+              stories: Array.from(storyMap.values()).sort((a, b) => b.timestamp - a.timestamp),
+            };
+          });
+          const targetViewedId = viewedProfileIdRef.current;
+          if (
+            targetViewedId &&
+            snapshotRef.current &&
+            targetViewedId !== snapshotRef.current.currentUser.id &&
+            Array.isArray(postsData?.posts)
+          ) {
+            const authorPosts = postsData.posts
+              .filter((p) => p.authorId === targetViewedId)
+              .map((p) => ({ ...p, repostedBy: p.repostedBy || [] }));
+            if (authorPosts.length > 0) {
+              setViewedProfileCache((prev) => {
+                const existing = prev[targetViewedId] || [];
+                const byId = new Map<string, SocialPost>();
+                for (const p of [...existing, ...authorPosts]) {
+                  byId.set(p.id, p);
+                }
+                return {
+                  ...prev,
+                  [targetViewedId]: Array.from(byId.values()).sort(
+                    (a, b) => a.timestamp - b.timestamp
+                  ),
+                };
+              });
+            }
+          }
+          return;
+        }
+
+        const res = await fetch('/api/feed', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          posts?: SocialPost[];
+          stories?: StoryItem[];
+          followRelations?: FollowRelation[];
+          notifications?: NotificationItem[];
+          profiles?: UserProfile[];
+          groups?: Record<string, GroupConfig>;
+          messagesByRoom?: Record<string, ChatMessage[]>;
+        };
+        if (!data?.ok) return;
+        if (Array.isArray(data.profiles)) {
+          mergeDirectoryProfiles(data.profiles);
+        }
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextProfiles = { ...prev.profiles };
+          for (const prof of data.profiles || []) {
+            if (prof?.id && prof.id !== prev.currentUser.id) {
+              nextProfiles[prof.id] = { ...nextProfiles[prof.id], ...prof };
+            }
+          }
+          const postMap = new Map<string, SocialPost>();
+          for (const p of prev.posts) {
+            postMap.set(p.id, { ...p, repostedBy: p.repostedBy || [] });
+          }
+          for (const p of data.posts || []) {
+            postMap.set(p.id, { ...p, repostedBy: p.repostedBy || [] });
+          }
+          const storyMap = new Map<string, StoryItem>();
+          for (const s of [...prev.stories, ...(data.stories || [])]) {
+            storyMap.set(s.id, s);
+          }
+          const relMap = new Map<string, FollowRelation>();
+          for (const r of [...prev.followRelations, ...(data.followRelations || [])]) {
+            relMap.set(`${r.fromUserId}:${r.toUserId}`, r);
+          }
+          const nextNotifications = Array.isArray(data.notifications)
+            ? data.notifications
+                .slice()
+                .sort((a, b) => b.timestamp - a.timestamp)
+                .slice(0, 100)
+            : prev.notifications || [];
+
+          const nextGroups = { ...prev.groups };
+          if (data.groups) {
+            for (const [rawCode, grp] of Object.entries(data.groups)) {
+              const code = normalizeRoomCode(rawCode) || rawCode;
+              if (!code || !grp) continue;
+              nextGroups[code] = mergeGroupConfigForUser(
+                nextGroups[code],
+                { ...grp, roomCode: code },
+                prev.currentUser.id,
+                nextProfiles
+              );
+            }
+          }
+
+          const nextMessagesByRoom = { ...prev.messagesByRoom };
+          if (data.messagesByRoom) {
+            for (const [rawCode, msgs] of Object.entries(data.messagesByRoom)) {
+              const code = normalizeRoomCode(rawCode) || rawCode;
+              if (!code || !Array.isArray(msgs)) continue;
+              nextMessagesByRoom[code] = mergeMessageHistory(nextMessagesByRoom[code] || [], msgs);
+            }
+          }
+
+          return {
+            ...prev,
+            profiles: nextProfiles,
+            groups: nextGroups,
+            messagesByRoom: nextMessagesByRoom,
+            posts: Array.from(postMap.values()).sort((a, b) => b.timestamp - a.timestamp),
+            stories: Array.from(storyMap.values()).sort((a, b) => b.timestamp - a.timestamp),
+            followRelations: Array.from(relMap.values()),
+            notifications: nextNotifications,
+          };
+        });
+
+        const targetViewedId = viewedProfileIdRef.current;
+        if (
+          targetViewedId &&
+          snapshotRef.current &&
+          targetViewedId !== snapshotRef.current.currentUser.id &&
+          Array.isArray(data.posts)
+        ) {
+          const authorPosts = data.posts
+            .filter((p) => p.authorId === targetViewedId)
+            .map((p) => ({ ...p, repostedBy: p.repostedBy || [] }));
+          if (authorPosts.length > 0) {
+            setViewedProfileCache((prev) => {
+              const existing = prev[targetViewedId] || [];
+              const byId = new Map<string, SocialPost>();
+              for (const p of [...existing, ...authorPosts]) {
+                byId.set(p.id, p);
+              }
+              return {
+                ...prev,
+                [targetViewedId]: Array.from(byId.values()).sort(
+                  (a, b) => a.timestamp - b.timestamp
+                ),
+              };
+            });
+          }
+        }
+      } catch {
+        // Offline or unreachable server — continue using local cache
+      }
+    },
+    [mergeDirectoryProfiles, setSnapshot]
+  );
+
+  const syncServerChatNow = useCallback(async (force = false) => {
+    const token = authTokenRef.current;
+    if (!token) return;
+    const now = Date.now();
+    if (!force && now - lastChatSyncAtRef.current < 900) return;
+    lastChatSyncAtRef.current = now;
+    try {
+      const res = await fetch('/api/chat/sync', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        groups?: Record<string, GroupConfig>;
+        messagesByRoom?: Record<string, ChatMessage[]>;
+        deletedMessageIdsByRoom?: Record<string, string[]>;
+        profiles?: UserProfile[];
+      } | null;
+      if (!data?.ok) return;
+      lastChatSyncAtRef.current = Date.now();
+      if (Array.isArray(data.profiles) && data.profiles.length > 0) {
+        mergeDirectoryProfiles(data.profiles);
+      }
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextProfiles = { ...prev.profiles };
+        for (const prof of data.profiles || []) {
+          if (prof?.id && prof.id !== prev.currentUser.id) {
+            nextProfiles[prof.id] = { ...nextProfiles[prof.id], ...prof };
+          }
+        }
+        const nextGroups = { ...prev.groups };
+        for (const [rawCode, grp] of Object.entries(data.groups || {})) {
+          const code = normalizeRoomCode(rawCode) || rawCode;
+          if (!code || !grp) continue;
+          nextGroups[code] = mergeGroupConfigForUser(
+            nextGroups[code],
+            { ...grp, roomCode: code },
+            prev.currentUser.id,
+            nextProfiles
+          );
+        }
+        const nextMessagesByRoom = { ...prev.messagesByRoom };
+        const deletedMap = data.deletedMessageIdsByRoom || {};
+        const roomCodesToSync = new Set([
+          ...Object.keys(data.messagesByRoom || {}),
+          ...Object.keys(deletedMap),
+        ]);
+        for (const rawCode of roomCodesToSync) {
+          const code = normalizeRoomCode(rawCode) || rawCode;
+          if (!code) continue;
+          const serverMsgs = data.messagesByRoom?.[rawCode] || data.messagesByRoom?.[code];
+          const deletedIds = deletedMap[rawCode] || deletedMap[code];
+          const base = nextMessagesByRoom[code] || [];
+          const merged = Array.isArray(serverMsgs) ? mergeMessageHistory(base, serverMsgs) : base;
+          nextMessagesByRoom[code] = deletedIds ? pruneDeletedMessages(merged, deletedIds) : merged;
+        }
+        return {
+          ...prev,
+          profiles: nextProfiles,
+          groups: nextGroups,
+          messagesByRoom: nextMessagesByRoom,
+        };
+      });
+    } catch {
+      // ignore transient network failure; WS + next poll will catch up
+    }
+  }, [mergeDirectoryProfiles, setSnapshot]);
 
   useEffect(() => {
-    if (!hasEnteredApp || !activeRoomCode || !snapshotRef.current) return;
+    if (!hasEnteredApp || !currentUserId || currentUserId === 'user-draft' || !snapshotRef.current) {
+      return;
+    }
 
     const client = new RealtimeMeshClient(peerId, {
       onPeersChange: (nextPeers, hostPeerId) => {
+        for (const p of nextPeers) {
+          if (typeof p.latencyMs === 'number' && Number.isFinite(p.latencyMs)) {
+            const prevSamples = latencySamplesRef.current[p.peerId] || [];
+            latencySamplesRef.current[p.peerId] = [...prevSamples.slice(-11), p.latencyMs];
+          }
+        }
         setPeers(nextPeers);
         setSnapshot((prev) => {
           if (!prev || !prev.activeRoomCode) return prev;
@@ -896,8 +1956,8 @@ export default function App() {
                 handle: p.handle,
                 bio: 'Membro conectado via servidor compartilhado.',
                 avatarUrl: p.avatarUrl,
-                accentColor: p.accentColor || '#3b82f6',
-                isPrivate: true,
+                accentColor: p.accentColor || '#18181b',
+                isPrivate: false,
                 joinedAt: p.joinedAt,
               };
             }
@@ -914,6 +1974,32 @@ export default function App() {
             },
           };
         });
+      },
+      onGlobalMeshChange: (nextGlobalPeers, nextGlobalHostId) => {
+        for (const p of nextGlobalPeers) {
+          if (typeof p.latencyMs === 'number' && Number.isFinite(p.latencyMs)) {
+            const prevSamples = latencySamplesRef.current[p.peerId] || [];
+            latencySamplesRef.current[p.peerId] = [...prevSamples.slice(-11), p.latencyMs];
+          }
+        }
+        setGlobalPeers(nextGlobalPeers);
+        setGlobalHostPeerId(nextGlobalHostId);
+      },
+      onGlobalHostMigrated: ({ newHostPeerId, newHostName, peers: nextGlobalPeers }) => {
+        setGlobalPeers(nextGlobalPeers);
+        setGlobalHostPeerId(newHostPeerId);
+        const label =
+          newHostPeerId === peerId ? 'este dispositivo (melhor conexão)' : newHostName;
+        setHostMigrationLog((prev) =>
+          [
+            {
+              id: `mig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              text: `Servidor migrado para ${label}`,
+              timestamp: Date.now(),
+            },
+            ...prev,
+          ].slice(0, 8)
+        );
       },
       onDirectoryProfiles: (incoming) => {
         mergeDirectoryProfiles(incoming);
@@ -959,8 +2045,129 @@ export default function App() {
           };
         });
       },
-      onMeshEvent: (ev) => {
-        applyMeshEvent(ev);
+      onMeshEvent: (ev, _fromPeerId, roomGroup) => {
+        applyMeshEvent(ev, roomGroup);
+        if (ev.kind === 'chat:message') {
+          const msg = ev.message as ChatMessage;
+          const snap = snapshotRef.current;
+          if (snap && msg && msg.senderId !== snap.currentUser.id && !msg.systemEvent) {
+            const msgCode = normalizeRoomCode(msg.roomCode) || msg.roomCode;
+            const isViewing =
+              activeSectionRef.current === 'chat' && activeRoomCodeRef.current === msgCode;
+            const ackKind: 'chat:read' | 'chat:delivery' =
+              isViewing && snap.settings.showReadReceipts ? 'chat:read' : 'chat:delivery';
+            const grp = roomGroup || snap.groups[msgCode];
+            const targetUserIds = grp
+              ? Array.from(
+                  new Set([
+                    ...(grp.dmParticipantIds || []),
+                    ...(grp.memberIds || []),
+                    ...(grp.adminIds || []),
+                    ...(grp.creatorId ? [grp.creatorId] : []),
+                  ])
+                ).filter((id) => id && id !== snap.currentUser.id)
+              : [msg.senderId];
+            client.sendMeshEvent(
+              {
+                kind: ackKind,
+                roomCode: msgCode,
+                messageIds: [msg.id],
+                userId: snap.currentUser.id,
+              },
+              { targetUserIds, roomGroup: grp }
+            );
+
+            // Instant OS notification fallback when tab is hidden or user is in another screen
+            const isTabHidden = typeof document !== 'undefined' && document.hidden;
+            const mutedRooms = snap.settings.mutedRoomCodes || [];
+            const isMutedSender = !shouldNotifyFromUser(
+              snap.settings.mutedNotificationUserIds,
+              msg.senderId
+            );
+            const isBlocked = isUserBlocked(msg.senderId, snap.settings.blockedUserIds);
+            if (
+              (isTabHidden || !isViewing) &&
+              !snap.settings.dndMode &&
+              !mutedRooms.includes(msgCode) &&
+              !isMutedSender &&
+              !isBlocked &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              const senderProf = snap.profiles[msg.senderId];
+              const imageAtt = msg.attachments?.find(
+                (a) => a.kind === 'image' || a.mimeType?.startsWith('image/')
+              );
+              const payload = buildPushNotificationPayload({
+                message: msg,
+                roomCode: msgCode,
+                senderId: msg.senderId,
+                senderName: senderProf?.name || msg.senderName || 'Contato',
+                group: grp,
+                imagePreviewUrl:
+                  imageAtt?.dataUrl && imageAtt.dataUrl.startsWith('/api/media/')
+                    ? imageAtt.dataUrl
+                    : undefined,
+              });
+              void showLocalDeviceNotification({
+                title: payload.title,
+                body: payload.body,
+                icon: payload.icon,
+                image: payload.image,
+                tag: payload.tag,
+                roomCode: msgCode,
+                url: payload.url,
+              });
+            }
+          }
+        }
+      },
+      onChatSync: ({ groups, messagesByRoom, deletedMessageIdsByRoom, profiles }) => {
+        lastChatSyncAtRef.current = Date.now();
+        if (Array.isArray(profiles) && profiles.length > 0) {
+          mergeDirectoryProfiles(profiles);
+        }
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextProfiles = { ...prev.profiles };
+          for (const prof of profiles || []) {
+            if (prof?.id && prof.id !== prev.currentUser.id) {
+              nextProfiles[prof.id] = { ...nextProfiles[prof.id], ...prof };
+            }
+          }
+          const nextGroups = { ...prev.groups };
+          for (const [rawCode, grp] of Object.entries(groups || {})) {
+            const code = normalizeRoomCode(rawCode) || rawCode;
+            if (!code || !grp) continue;
+            nextGroups[code] = mergeGroupConfigForUser(
+              nextGroups[code],
+              { ...grp, roomCode: code },
+              prev.currentUser.id,
+              nextProfiles
+            );
+          }
+          const nextMessagesByRoom = { ...prev.messagesByRoom };
+          const deletedMap = deletedMessageIdsByRoom || {};
+          const roomCodesToSync = new Set([
+            ...Object.keys(messagesByRoom || {}),
+            ...Object.keys(deletedMap),
+          ]);
+          for (const rawCode of roomCodesToSync) {
+            const code = normalizeRoomCode(rawCode) || rawCode;
+            if (!code) continue;
+            const serverMsgs = messagesByRoom?.[rawCode] || messagesByRoom?.[code];
+            const deletedIds = deletedMap[rawCode] || deletedMap[code];
+            const base = nextMessagesByRoom[code] || [];
+            const merged = Array.isArray(serverMsgs) ? mergeMessageHistory(base, serverMsgs) : base;
+            nextMessagesByRoom[code] = deletedIds ? pruneDeletedMessages(merged, deletedIds) : merged;
+          }
+          return {
+            ...prev,
+            profiles: nextProfiles,
+            groups: nextGroups,
+            messagesByRoom: nextMessagesByRoom,
+          };
+        });
       },
       onSyncRequested: (requesterPeerId) => {
         const snap = snapshotRef.current;
@@ -989,11 +2196,17 @@ export default function App() {
           followRelations?: FollowRelation[];
         };
         if (!payload || !payload.roomCode) return;
+        const code = normalizeRoomCode(payload.roomCode) || payload.roomCode;
         setSnapshot((prev) => {
           if (!prev) return prev;
-          const code = payload.roomCode!;
           const localMsgs = prev.messagesByRoom[code] || [];
           const mergedMsgs = mergeMessageHistory(localMsgs, payload.messages || []);
+
+          const mergedProfiles = {
+            ...(payload.profiles || {}),
+            ...prev.profiles,
+            [prev.currentUser.id]: prev.currentUser,
+          };
 
           const postIds = new Set(prev.posts.map((p) => p.id));
           const mergedPosts = [
@@ -1014,46 +2227,257 @@ export default function App() {
             groups: payload.group
               ? {
                   ...prev.groups,
-                  [code]: { ...payload.group, kind: payload.group.kind || 'group' },
+                  [code]: mergeGroupConfigForUser(
+                    prev.groups[code],
+                    { ...payload.group, roomCode: code },
+                    prev.currentUser.id,
+                    mergedProfiles
+                  ),
                 }
               : prev.groups,
             messagesByRoom: {
               ...prev.messagesByRoom,
               [code]: mergedMsgs,
             },
-            profiles: {
-              ...(payload.profiles || {}),
-              ...prev.profiles,
-              [prev.currentUser.id]: prev.currentUser,
-            },
+            profiles: mergedProfiles,
             posts: mergedPosts,
             stories: mergedStories,
           };
         });
       },
-      onTyping: (userId, userName, isTyping) => {
-        setTypingUsers((prev) => {
-          const next = { ...prev };
-          if (isTyping) next[userId] = userName;
-          else delete next[userId];
-          return next;
-        });
+      onTyping: (userId, userName, isTyping, roomCode) => {
+        const incomingRoom = roomCode ? normalizeRoomCode(roomCode) : '';
+        const currentRoom = activeRoomCodeRef.current
+          ? normalizeRoomCode(activeRoomCodeRef.current)
+          : '';
+        const timerKey = `${incomingRoom || 'global'}:${userId}`;
+
+        if (typingTimersRef.current[timerKey]) {
+          window.clearTimeout(typingTimersRef.current[timerKey]);
+          delete typingTimersRef.current[timerKey];
+        }
+
+        if (incomingRoom) {
+          setTypingByRoom((prev) => {
+            const roomMap = { ...(prev[incomingRoom] || {}) };
+            if (isTyping) roomMap[userId] = userName;
+            else delete roomMap[userId];
+            return { ...prev, [incomingRoom]: roomMap };
+          });
+        }
+
+        const matchesCurrent = !incomingRoom || !currentRoom || incomingRoom === currentRoom;
+        if (matchesCurrent) {
+          setTypingUsers((prev) => {
+            const next = { ...prev };
+            if (isTyping) next[userId] = userName;
+            else delete next[userId];
+            return next;
+          });
+        }
+
+        if (isTyping) {
+          typingTimersRef.current[timerKey] = window.setTimeout(() => {
+            delete typingTimersRef.current[timerKey];
+            if (incomingRoom) {
+              setTypingByRoom((prev) => {
+                const roomMap = prev[incomingRoom];
+                if (!roomMap || !(userId in roomMap)) return prev;
+                const copy = { ...roomMap };
+                delete copy[userId];
+                return { ...prev, [incomingRoom]: copy };
+              });
+            }
+            if (matchesCurrent) {
+              setTypingUsers((prev) => {
+                if (!(userId in prev)) return prev;
+                const next = { ...prev };
+                delete next[userId];
+                return next;
+              });
+            }
+          }, 4200);
+        }
       },
       onCallInvite: (data) => {
+        if (data.callerId === currentUserId) return;
         if (!snapshotRef.current?.settings.dndMode) {
           playUiChime('call');
           setIncomingCall(data);
         }
       },
-      onCallAccept: () => {
-        setActiveCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+      onCallAccept: (data) => {
+        setIncomingCall((prev) => (prev?.callId === data.callId ? null : prev));
+        setActiveCall((prev) => {
+          if (!prev) return prev;
+          const participants = data.userId
+            ? Array.from(new Set([...prev.participants, data.userId]))
+            : prev.participants;
+          const peerIds = mergeUniquePeerIds(prev.peerIds, data.peerId ? [data.peerId] : []);
+          return { ...prev, status: 'active', participants, peerIds };
+        });
       },
-      onCallEnd: () => {
-        setIncomingCall(null);
-        setActiveCall(null);
-        setRemoteStreams({});
+      onCallReject: (data) => {
+        const active = activeCallRef.current;
+        if (active && (!data.callId || active.callId === data.callId)) {
+          const snap = snapshotRef.current;
+          const roomCode = active.roomCode;
+          const grp = snap?.groups[roomCode];
+          const remainingParticipants = data.userId
+            ? active.participants.filter((id) => id !== data.userId)
+            : active.participants;
+          const closeWhole = shouldCloseWholeCall({
+            isDmRoom: !grp || grp.kind === 'dm',
+            remainingParticipantIds: remainingParticipants,
+            localUserId: snap?.currentUser.id || currentUserId,
+            remoteUserId: data.userId,
+          });
+          if (!closeWhole) {
+            if (data.peerId) {
+              client.removeCallPeer(data.peerId);
+            }
+            setActiveCall((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    participants: data.userId
+                      ? prev.participants.filter((id) => id !== data.userId)
+                      : prev.participants,
+                    peerIds: data.peerId
+                      ? (prev.peerIds || []).filter((id) => id !== data.peerId)
+                      : prev.peerIds,
+                  }
+                : prev
+            );
+            const rejectedName =
+              (data.userId && snap?.profiles[data.userId]?.name) || 'Um participante';
+            showCallNotice(`${rejectedName} recusou o convite da chamada.`);
+            return;
+          }
+          if (snap && roomCode) {
+            const now = Date.now();
+            const callMsg: ChatMessage = {
+              id: `msg-call-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              roomCode,
+              senderId: snap.currentUser.id,
+              senderName: snap.currentUser.name,
+              senderHandle: snap.currentUser.handle,
+              senderAvatar: snap.currentUser.avatarUrl,
+              senderColor: snap.currentUser.accentColor || '#18181b',
+              text: `${active.mode === 'video' ? 'Chamada de vídeo' : 'Chamada de áudio'} recusada`,
+              timestamp: now,
+              textStyle: 'normal',
+              bubbleEffect: 'none',
+              screenEffect: 'none',
+              attachments: [],
+              reactions: {},
+              deliveredTo: [snap.currentUser.id],
+              readBy: [snap.currentUser.id],
+              callLog: { mode: active.mode, status: 'rejected' },
+            };
+            applyMeshEvent({ kind: 'chat:message', message: callMsg });
+            const targetUserIds = resolveCallTargetUserIds(grp, [], [], snap.currentUser.id);
+            sendAndPersistChatEvent(
+              { kind: 'chat:message', message: callMsg },
+              grp ? { targetUserIds, roomGroup: grp } : undefined
+            );
+          }
+          client.clearCallTracks();
+          callReactionTimersRef.current.forEach((t) => window.clearTimeout(t));
+          callReactionTimersRef.current = [];
+          setActiveCall(null);
+          setCallMinimized(false);
+          setRemoteStreams({});
+          setRemoteCallStates({});
+          setCallStats(null);
+          setCallReactions([]);
+          setCallChatMessages([]);
+        }
+      },
+      onCallState: ({ peerId: remotePeerId, state }) => {
+        setRemoteCallStates((prev) => ({ ...prev, [remotePeerId]: state }));
+      },
+      onCallReaction: (reaction) => {
+        const active = activeCallRef.current;
+        if (!active || (reaction.callId && active.callId !== reaction.callId)) return;
+        setCallReactions((prev) => [...prev.slice(-18), reaction]);
+        const timer = window.setTimeout(() => {
+          setCallReactions((prev) => prev.filter((item) => item.id !== reaction.id));
+        }, 3400);
+        callReactionTimersRef.current.push(timer);
+      },
+      onCallChat: (chatMsg) => {
+        const active = activeCallRef.current;
+        if (!active || (chatMsg.callId && active.callId !== chatMsg.callId)) return;
+        setCallChatMessages((prev) =>
+          prev.some((m) => m.id === chatMsg.id) ? prev : [...prev.slice(-80), chatMsg]
+        );
+      },
+      onCallEnd: (data) => {
+        const active = activeCallRef.current;
+        const incoming = incomingCallRef.current;
+        if (incoming && (!data.callId || incoming.callId === data.callId)) {
+          setIncomingCall(null);
+        }
+        if (active && (!data.callId || active.callId === data.callId)) {
+          const snap = snapshotRef.current;
+          const grp = snap?.groups[active.roomCode];
+          const remainingParticipants = data.userId
+            ? active.participants.filter((id) => id !== data.userId)
+            : [];
+          const closeWhole = shouldCloseWholeCall({
+            isDmRoom: !grp || grp.kind === 'dm',
+            remainingParticipantIds: remainingParticipants,
+            localUserId: snap?.currentUser.id || currentUserId,
+            remoteUserId: data.userId,
+          });
+          if (!closeWhole) {
+            if (data.peerId) {
+              client.removeCallPeer(data.peerId);
+            }
+            setActiveCall((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    participants: data.userId
+                      ? prev.participants.filter((id) => id !== data.userId)
+                      : prev.participants,
+                    peerIds: data.peerId
+                      ? (prev.peerIds || []).filter((id) => id !== data.peerId)
+                      : prev.peerIds,
+                  }
+                : prev
+            );
+            const leftName = (data.userId && snap?.profiles[data.userId]?.name) || 'Um participante';
+            showCallNotice(`${leftName} saiu da chamada.`);
+            return;
+          }
+          client.clearCallTracks();
+          callReactionTimersRef.current.forEach((t) => window.clearTimeout(t));
+          callReactionTimersRef.current = [];
+          setActiveCall(null);
+          setCallMinimized(false);
+          setRemoteStreams({});
+          setRemoteCallStates({});
+          setCallStats(null);
+          setCallReactions([]);
+          setCallChatMessages([]);
+        }
+      },
+      onCallStats: (stats) => {
+        setCallStats(stats);
+      },
+      onCallCodeFrame: (data) => {
+        callCodeListenersRef.current.forEach((listener) => {
+          try {
+            listener(data);
+          } catch {
+            // keep other listeners alive
+          }
+        });
       },
       onRemoteStream: (remotePeerId, stream) => {
+        setActiveCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
         setRemoteStreams((prev) => ({ ...prev, [remotePeerId]: stream }));
       },
       onPeerStreamRemoved: (remotePeerId) => {
@@ -1062,14 +2486,139 @@ export default function App() {
           delete copy[remotePeerId];
           return copy;
         });
+        setRemoteCallStates((prev) => {
+          const copy = { ...prev };
+          delete copy[remotePeerId];
+          return copy;
+        });
       },
       onConnectionStatus: (status) => {
         setConnectionStatus(status);
+        if (status === 'connected') {
+          void syncServerFeed();
+          const pendingCode = pendingGroupSyncRef.current;
+          if (pendingCode) {
+            const grp = snapshotRef.current?.groups[pendingCode];
+            if (grp) {
+              client.sendMeshEvent({ kind: 'group:config', config: grp }, { roomGroup: grp });
+            }
+            pendingGroupSyncRef.current = null;
+          }
+        }
+      },
+      onConnected: () => {
+        void syncServerChatNow();
+        void syncServerFeed();
+      },
+      onFileCodeChunk: (chunk) => {
+        const res = incomingCodeAssemblerRef.current.addChunk({
+          transferId: chunk.transferId,
+          chunkIndex: chunk.chunkIndex,
+          totalChunks: chunk.totalChunks,
+          data: chunk.data,
+        });
+        const targetRoom = chunk.roomCode || activeRoomCodeRef.current;
+        if (!res.complete) {
+          if (targetRoom) {
+            setSnapshot((prev) => {
+              if (!prev) return prev;
+              const list = prev.messagesByRoom[targetRoom];
+              if (!list) return prev;
+              let changed = false;
+              const nextList = list.map((m) => {
+                if (m.id !== chunk.messageId) return m;
+                const nextAtts = m.attachments.map((att) => {
+                  if (att.id !== chunk.attachmentId) return att;
+                  if (att.dataUrl && att.transferProgress === 100) return att;
+                  changed = true;
+                  return {
+                    ...att,
+                    codeTransferId: chunk.transferId,
+                    transferProgress: Math.max(att.transferProgress ?? 0, res.progress),
+                  };
+                });
+                return changed ? { ...m, attachments: nextAtts } : m;
+              });
+              return changed
+                ? { ...prev, messagesByRoom: { ...prev.messagesByRoom, [targetRoom]: nextList } }
+                : prev;
+            });
+          }
+          return;
+        }
+        if (res.code) {
+          const rawCode = res.code;
+          void decodeCodePacket(rawCode)
+            .then((decoded) => {
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const roomKey = targetRoom || Object.keys(prev.messagesByRoom).find((k) =>
+                  prev.messagesByRoom[k]?.some((m) => m.id === chunk.messageId)
+                );
+                if (!roomKey) return prev;
+                const list = prev.messagesByRoom[roomKey];
+                if (!list) return prev;
+                let changed = false;
+                const nextList = list.map((m) => {
+                  if (m.id !== chunk.messageId) return m;
+                  const nextAtts = m.attachments.map((att) => {
+                    if (att.id !== chunk.attachmentId) return att;
+                    changed = true;
+                    return {
+                      ...att,
+                      dataUrl: decoded.dataUrl,
+                      mimeType: decoded.safeInline ? decoded.mimeType : 'application/octet-stream',
+                      size: decoded.originalSize,
+                      codeTransferId: chunk.transferId,
+                      codeCodec: decoded.codec,
+                      codeChecksum: decoded.checksum,
+                      codeLength: decoded.encodedLength,
+                      codeRatio: decoded.compressionRatio,
+                      codePacket: rawCode,
+                      transferProgress: 100,
+                      transferError: undefined,
+                    };
+                  });
+                  return changed ? { ...m, attachments: nextAtts } : m;
+                });
+                return changed
+                  ? { ...prev, messagesByRoom: { ...prev.messagesByRoom, [roomKey]: nextList } }
+                  : prev;
+              });
+            })
+            .catch((err) => {
+              const message = err instanceof Error ? err.message : 'Erro ao decodificar arquivo.';
+              if (!targetRoom) return;
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const list = prev.messagesByRoom[targetRoom];
+                if (!list) return prev;
+                return {
+                  ...prev,
+                  messagesByRoom: {
+                    ...prev.messagesByRoom,
+                    [targetRoom]: list.map((m) =>
+                      m.id !== chunk.messageId
+                        ? m
+                        : {
+                            ...m,
+                            attachments: m.attachments.map((att) =>
+                              att.id !== chunk.attachmentId
+                                ? att
+                                : { ...att, transferError: message }
+                            ),
+                          }
+                    ),
+                  },
+                };
+              });
+            });
+        }
       },
     });
 
     meshRef.current = client;
-    client.connect(activeRoomCode, snapshotRef.current.currentUser);
+    client.connect(activeRoomCodeRef.current, snapshotRef.current.currentUser, authTokenRef.current);
 
     return () => {
       client.disconnect();
@@ -1077,31 +2626,344 @@ export default function App() {
     };
   }, [
     hasEnteredApp,
-    activeRoomCode,
     currentUserId,
     peerId,
     applyMeshEvent,
     mergeDirectoryProfiles,
+    sendAndPersistChatEvent,
     setSnapshot,
+    syncServerFeed,
+    syncServerChatNow,
   ]);
+
+  // Sync existing granted Web Push subscription and handle notification deep links (?room=...)
+  useEffect(() => {
+    if (!hasEnteredApp || !currentUserId) return;
+    void syncExistingPushSubscription(authTokenRef.current);
+
+    const openTargetRoom = (rawRoomCode: string | null) => {
+      if (!rawRoomCode) return;
+      const normalized = normalizeRoomCode(rawRoomCode);
+      if (!normalized) return;
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        return { ...prev, activeRoomCode: normalized };
+      });
+      setActiveSection('chat');
+      setMobileChatScreen('thread');
+    };
+
+    const urlRoom = resolveRoomCodeFromSearch(window.location.search);
+    if (urlRoom) {
+      openTargetRoom(urlRoom);
+      try {
+        const cleanUrl = window.location.pathname + window.location.hash;
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {
+        // ignore
+      }
+    }
+
+    const onWindowOpenRoom = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomCode?: string }>).detail;
+      if (detail?.roomCode) openTargetRoom(detail.roomCode);
+    };
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; roomCode?: string } | null;
+      if (data?.type === 'pappo:open-room' && data.roomCode) {
+        openTargetRoom(data.roomCode);
+      }
+    };
+
+    window.addEventListener('pappo:open-room', onWindowOpenRoom);
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    return () => {
+      window.removeEventListener('pappo:open-room', onWindowOpenRoom);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+    };
+  }, [hasEnteredApp, currentUserId, setSnapshot]);
+
+  // Recover code-encoded attachments from server archive after reload or history sync
+  useEffect(() => {
+    if (!hasEnteredApp || !snapshot?.activeRoomCode) return;
+    const roomCode = snapshot.activeRoomCode;
+    const list = snapshot.messagesByRoom[roomCode];
+    if (!list || list.length === 0) return;
+    const timers: number[] = [];
+    for (const msg of list) {
+      for (const att of msg.attachments || []) {
+        const tid = att.codeTransferId;
+        if (!tid || att.dataUrl || att.transferError) continue;
+        if (fetchedMediaIdsRef.current.has(tid)) continue;
+        const ageMs = Date.now() - (msg.timestamp || 0);
+        const delayMs = ageMs < 1200 ? 150 : 0;
+        const runFetch = () => {
+          if (fetchedMediaIdsRef.current.has(tid)) return;
+          const latestMsg = snapshotRef.current?.messagesByRoom[roomCode]?.find((m) => m.id === msg.id);
+          const latestAtt = latestMsg?.attachments?.find((a) => a.id === att.id);
+          if (latestAtt?.dataUrl) return;
+          fetchedMediaIdsRef.current.add(tid);
+          void fetch(`/api/media-code/${encodeURIComponent(tid)}`)
+            .then(async (r) => {
+              if (!r.ok) {
+                window.setTimeout(() => fetchedMediaIdsRef.current.delete(tid), 5000);
+                return;
+              }
+              const data = (await r.json()) as { ok?: boolean; code?: string };
+              if (!data.ok || !data.code) return;
+              const decoded = await decodeCodePacket(data.code);
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const curList = prev.messagesByRoom[roomCode];
+                if (!curList) return prev;
+                let changed = false;
+                const nextList = curList.map((m) => {
+                  if (m.id !== msg.id) return m;
+                  const nextAtts = m.attachments.map((a) => {
+                    if (a.id !== att.id || a.dataUrl) return a;
+                    changed = true;
+                    return {
+                      ...a,
+                      dataUrl: decoded.dataUrl,
+                      mimeType: decoded.safeInline ? decoded.mimeType : 'application/octet-stream',
+                      size: decoded.originalSize,
+                      codeCodec: decoded.codec,
+                      codeChecksum: decoded.checksum,
+                      codeLength: decoded.encodedLength,
+                      codeRatio: decoded.compressionRatio,
+                      codePacket: data.code,
+                      transferProgress: 100,
+                      transferError: undefined,
+                    };
+                  });
+                  return changed ? { ...m, attachments: nextAtts } : m;
+                });
+                return changed
+                  ? { ...prev, messagesByRoom: { ...prev.messagesByRoom, [roomCode]: nextList } }
+                  : prev;
+              });
+            })
+            .catch(() => {
+              window.setTimeout(() => fetchedMediaIdsRef.current.delete(tid), 5000);
+            });
+        };
+        if (delayMs > 0) {
+          timers.push(window.setTimeout(runFetch, delayMs));
+        } else {
+          runFetch();
+        }
+      }
+    }
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [hasEnteredApp, snapshot?.activeRoomCode, snapshot?.messagesByRoom, setSnapshot]);
+
+  useEffect(() => {
+    setTypingUsers(
+      activeRoomCode ? typingByRoom[normalizeRoomCode(activeRoomCode) || activeRoomCode] || {} : {}
+    );
+  }, [activeRoomCode, typingByRoom]);
+
+  useEffect(() => {
+    if (!hasEnteredApp || !snapshotRef.current || !meshRef.current) return;
+    meshRef.current.connect(activeRoomCode, snapshotRef.current.currentUser, authToken);
+  }, [hasEnteredApp, activeRoomCode, authToken]);
+
+  useEffect(() => {
+    if (!hasEnteredApp || !authToken || !snapshotRef.current) return;
+    meshRef.current?.updateUserProfile(snapshotRef.current.currentUser, authToken);
+    void syncServerFeed(authToken);
+    void syncServerChatNow();
+  }, [hasEnteredApp, authToken, syncServerFeed, syncServerChatNow]);
+
+  // Immediate WS health recovery & feed/chat refresh on tab wake, pageshow, focus, or reconnect
+  useEffect(() => {
+    if (!hasEnteredApp) return;
+    const handleRecover = () => {
+      meshRef.current?.ensureConnected();
+      void syncServerChatNow(true);
+      void syncServerFeed();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleRecover();
+      }
+    };
+    window.addEventListener('focus', handleRecover);
+    window.addEventListener('pageshow', handleRecover);
+    window.addEventListener('online', handleRecover);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleRecover);
+      window.removeEventListener('pageshow', handleRecover);
+      window.removeEventListener('online', handleRecover);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [hasEnteredApp, syncServerChatNow, syncServerFeed]);
+
+  // Continuous background /api/chat/sync safety net (paused while hidden to save mobile battery/data)
+  useEffect(() => {
+    if (!hasEnteredApp || !authToken) return;
+    const intervalMs = activeSection === 'chat' ? 3500 : 9000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void syncServerChatNow();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [hasEnteredApp, activeSection, authToken, syncServerChatNow]);
+
+  const neuralTopologyPlan = useMemo(
+    () =>
+      planNeuralMeshTopology(
+        globalPeers,
+        globalHostPeerId,
+        snapshot?.settings.neuralOptimizationMode || 'auto-neural',
+        latencySamplesRef.current
+      ),
+    [globalPeers, globalHostPeerId, snapshot?.settings.neuralOptimizationMode, latencyMs]
+  );
+
+  useEffect(() => {
+    const mode = uiSettings.networkMode || 'auto';
+    const interval =
+      mode === 'low-latency'
+        ? 1800
+        : mode === 'stability'
+        ? 4500
+        : neuralTopologyPlan.heartbeatIntervalMs;
+    meshRef.current?.setPingIntervalMs(interval);
+    meshRef.current?.setPreferWifiP2P(Boolean(uiSettings.preferWifiP2P ?? true));
+  }, [neuralTopologyPlan.heartbeatIntervalMs, uiSettings.networkMode, uiSettings.preferWifiP2P]);
+
+  const refreshNetworkDiagnostics = useCallback(async () => {
+    const client = meshRef.current;
+    if (!client) return null;
+    try {
+      const diag = await client.getNetworkDiagnostics();
+      setNetworkDiagnostics(diag);
+      return diag;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleOptimizeNetwork = useCallback(async () => {
+    const client = meshRef.current;
+    if (!client) return null;
+    try {
+      const diag = await client.optimizeAndProbeRoute();
+      setNetworkDiagnostics(diag);
+      notifyPappo(
+        `Conexão otimizada · ${diag.wsLatencyMs != null ? `${diag.wsLatencyMs} ms` : 'rota verificada'}`
+      );
+      return diag;
+    } catch {
+      return null;
+    }
+  }, [notifyPappo]);
+
+  useEffect(() => {
+    if (!showSettings || !hasEnteredApp) return;
+    if (pappoSettingsTab === 'connection') {
+      void refreshNetworkDiagnostics();
+    }
+  }, [showSettings, pappoSettingsTab, hasEnteredApp, refreshNetworkDiagnostics]);
+
+  useEffect(() => {
+    if (!activeCall?.callId) return;
+    const preset: 'hd' | 'fluid' =
+      neuralTopologyPlan.recommendedVideoBitrateKbps <= 800 ? 'fluid' : 'hd';
+    void meshRef.current?.setVideoQualityPreset(preset);
+  }, [activeCall?.callId, neuralTopologyPlan.recommendedVideoBitrateKbps]);
+
+  const neuralStoragePlan = useMemo(() => {
+    if (!snapshot) return null;
+    return planNeuralStorageOptimization(
+      snapshot.posts,
+      snapshot.stories,
+      snapshot.messagesByRoom
+    );
+  }, [snapshot?.posts, snapshot?.stories, snapshot?.messagesByRoom]);
+
+  const handleRunNeuralOptimization = useCallback(() => {
+    const now = Date.now();
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const nextMessagesByRoom: Record<string, ChatMessage[]> = {};
+      for (const [code, list] of Object.entries(prev.messagesByRoom)) {
+        nextMessagesByRoom[code] = list.filter((m) => isMessageActive(m, now));
+      }
+      return {
+        ...prev,
+        posts: prev.posts.filter((p) => isPostActive(p, now)),
+        stories: prev.stories.filter((s) => isStoryActive(s, now)),
+        messagesByRoom: nextMessagesByRoom,
+      };
+    });
+    if (neuralStoragePlan?.prefetchMediaUrls?.length) {
+      for (const url of neuralStoragePlan.prefetchMediaUrls.slice(0, 6)) {
+        if (url.startsWith('/api/media/')) {
+          fetch(url, { cache: 'force-cache' }).catch(() => {});
+        }
+      }
+    }
+  }, [neuralStoragePlan, setSnapshot]);
 
   if (!snapshot) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center text-sm">
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex items-center justify-center text-sm">
         Carregando armazenamento local...
       </div>
     );
   }
 
-  const currentGroup: GroupConfig | null =
-    (snapshot.activeRoomCode && snapshot.groups[snapshot.activeRoomCode]) ||
-    Object.values(snapshot.groups)[0] ||
-    null;
+  const currentGroup: GroupConfig | null = snapshot.activeRoomCode
+    ? snapshot.groups[snapshot.activeRoomCode] || null
+    : null;
+
+  const vaultProfilesList: UserProfile[] = Object.values(vaultAccounts)
+    .filter((v) => v.currentUser.id !== 'user-draft')
+    .map((v) => v.currentUser);
+
+  const handleSelectDeviceAccount = (targetAccountId: string) => {
+    const targetSnap = vaultAccounts[targetAccountId];
+    if (!targetSnap) return;
+    const restoredToken = targetSnap.authToken || null;
+    authTokenRef.current = restoredToken;
+    setAuthToken(restoredToken);
+    setActiveAccountId(targetAccountId);
+    setViewedProfileId(targetSnap.currentUser.id);
+    setActiveSection(resolveStartSection(targetSnap.settings.startView));
+    setHasEnteredApp(true);
+  };
+
+  const handleImportBackupJson = (parsed: unknown) => {
+    if (!parsed || typeof parsed !== 'object') return;
+    const raw = parsed as Partial<LocalAppSnapshot>;
+    if (!raw.currentUser || !raw.currentUser.id || raw.currentUser.id === 'user-draft') return;
+    const normalized = normalizeLoadedSnapshot(raw as LocalAppSnapshot);
+    const restoredToken = normalized.authToken || null;
+    authTokenRef.current = restoredToken;
+    setAuthToken(restoredToken);
+    setVaultAccounts((prev) => {
+      const cleaned = { ...prev };
+      delete cleaned['user-draft'];
+      cleaned[normalized.currentUser.id] = normalized;
+      return cleaned;
+    });
+    setHasSavedDeviceAccount(true);
+    setActiveAccountId(normalized.currentUser.id);
+    setViewedProfileId(normalized.currentUser.id);
+    setActiveSection(resolveStartSection(normalized.settings.startView));
+    setHasEnteredApp(true);
+  };
 
   const handleAuthSuccess = (payload: AuthRecoveredPayload) => {
+    authTokenRef.current = payload.token;
     setAuthToken(payload.token);
     const base = normalizeLoadedSnapshot(createInitialSnapshot());
-    const cleanCode = normalizeRoomCode(payload.roomCode) || DEFAULT_ROOM_CODE;
+    const cleanCode = normalizeRoomCode(payload.roomCode);
 
     const existingAcc = vaultAccounts[payload.profile.id];
     const sharedProfiles: Record<string, UserProfile> = {};
@@ -1112,35 +2974,67 @@ export default function App() {
       if (pid === 'user-draft' || prof.id === 'user-draft') continue;
       sharedProfiles[pid] = prof;
     }
+    for (const prof of payload.profiles || []) {
+      if (!prof?.id || prof.id === 'user-draft') continue;
+      sharedProfiles[prof.id] = { ...sharedProfiles[prof.id], ...prof };
+    }
     sharedProfiles[payload.profile.id] = payload.profile;
 
     const existingGroups: Record<string, GroupConfig> = {
       ...(existingAcc?.groups || {}),
     };
-    if (!existingGroups[cleanCode]) {
+    if (payload.groups) {
+      for (const [rawCode, grp] of Object.entries(payload.groups)) {
+        const code = normalizeRoomCode(rawCode) || rawCode;
+        if (!code || !grp) continue;
+        existingGroups[code] = mergeGroupConfigForUser(
+          existingGroups[code],
+          { ...grp, roomCode: code },
+          payload.profile.id,
+          sharedProfiles
+        );
+      }
+    }
+    if (cleanCode && !existingGroups[cleanCode]) {
+      const isCreate = Boolean(payload.createGroupName);
       existingGroups[cleanCode] = {
         roomCode: cleanCode,
         kind: 'group',
         name: payload.createGroupName || `Grupo ${cleanCode}`,
-        description: payload.createGroupName
+        description: isCreate
           ? 'Grupo criado e hospedado por este dispositivo.'
           : 'Sala conectada via código de acesso.',
         avatarUrl: '',
-        creatorId: payload.profile.id,
+        creatorId: isCreate ? payload.profile.id : '',
+        adminIds: isCreate ? [payload.profile.id] : undefined,
+        memberIds: [payload.profile.id],
         hostPeerId: peerId,
-        accentColor: 'blue',
+        accentColor: 'emerald',
         wallpaper: 'minimal',
         allowMedia: true,
         allowCalls: true,
         requireApproval: false,
         createdAt: Date.now(),
       };
+      if (isCreate) {
+        pendingGroupSyncRef.current = cleanCode;
+      }
     }
 
-    const existingMessagesByRoom = {
+    const existingMessagesByRoom: Record<string, ChatMessage[]> = {
       ...(existingAcc?.messagesByRoom || {}),
     };
-    if (!existingMessagesByRoom[cleanCode]) {
+    if (payload.messagesByRoom) {
+      for (const [rawCode, msgs] of Object.entries(payload.messagesByRoom)) {
+        const code = normalizeRoomCode(rawCode) || rawCode;
+        if (!code || !Array.isArray(msgs)) continue;
+        existingMessagesByRoom[code] = mergeMessageHistory(
+          existingMessagesByRoom[code] || [],
+          msgs
+        );
+      }
+    }
+    if (cleanCode && !existingMessagesByRoom[cleanCode]) {
       existingMessagesByRoom[cleanCode] = payload.createGroupName
         ? [
             {
@@ -1177,14 +3071,34 @@ export default function App() {
       mergedStoriesById.set(s.id, s);
     }
 
+    const relMap = new Map<string, FollowRelation>();
+    for (const r of [...(existingAcc?.followRelations || []), ...(payload.followRelations || [])]) {
+      relMap.set(`${r.fromUserId}:${r.toUserId}`, r);
+    }
+
+    const authoritativeNotifications = Array.isArray(payload.notifications)
+      ? payload.notifications
+          .slice()
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, 100)
+      : (existingAcc?.notifications || []);
+
+    const nextActiveRoom = cleanCode || existingAcc?.activeRoomCode || Object.keys(existingGroups)[0] || null;
+    const mergedSettings = {
+      ...base.settings,
+      ...(existingAcc?.settings || {}),
+      ...(payload.settings || {}),
+    };
+
     const nextSnap: LocalAppSnapshot = {
       ...base,
       ...(existingAcc || {}),
+      authToken: payload.token,
       currentUser: payload.profile,
       profiles: sharedProfiles,
       groups: existingGroups,
       messagesByRoom: existingMessagesByRoom,
-      activeRoomCode: cleanCode,
+      activeRoomCode: nextActiveRoom,
       stickers:
         payload.stickers.length > 0
           ? payload.stickers
@@ -1194,11 +3108,9 @@ export default function App() {
       ),
       posts: Array.from(mergedPostsById.values()),
       stories: Array.from(mergedStoriesById.values()),
-      settings: {
-        ...base.settings,
-        ...(existingAcc?.settings || {}),
-        ...(payload.settings || {}),
-      },
+      followRelations: Array.from(relMap.values()),
+      notifications: authoritativeNotifications,
+      settings: mergedSettings,
       unreadByRoom: existingAcc?.unreadByRoom || {},
       updatedAt: Date.now(),
     };
@@ -1212,10 +3124,11 @@ export default function App() {
     setHasSavedDeviceAccount(true);
     setActiveAccountId(payload.profile.id);
     setViewedProfileId(payload.profile.id);
-    setActiveSection('profile');
+    setActiveSection(cleanCode ? 'chat' : resolveStartSection(mergedSettings.startView));
+    if (cleanCode) setMobileChatScreen('thread');
     setHasEnteredApp(true);
 
-    // Sync real directory profiles & active stories from server immediately
+    // Sync directory + follower feed & notifications immediately
     fetch('/api/directory')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { profiles?: UserProfile[] } | null) => {
@@ -1225,20 +3138,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    fetch('/api/stories')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { stories?: StoryItem[] } | null) => {
-        if (!Array.isArray(data?.stories)) return;
-        setSnapshot((prev) => {
-          if (!prev) return prev;
-          const byId = new Map<string, StoryItem>();
-          for (const st of [...data!.stories!, ...prev.stories]) {
-            byId.set(st.id, st);
-          }
-          return { ...prev, stories: Array.from(byId.values()) };
-        });
-      })
-      .catch(() => {});
+    void syncServerFeed(payload.token);
   };
 
   if (!hasEnteredApp) {
@@ -1251,20 +3151,27 @@ export default function App() {
         currentUserId={snapshot.currentUser.id}
         profiles={snapshot.profiles}
         hasSavedDeviceAccount={hasSavedDeviceAccount}
+        vaultProfiles={vaultProfilesList}
+        maxAccounts={MAX_ACCOUNTS_PER_DEVICE}
+        isMobileLayout={isMobileLayout}
         onAuthSuccess={handleAuthSuccess}
+        onSelectDeviceAccount={handleSelectDeviceAccount}
+        onImportBackupJson={handleImportBackupJson}
       />
     );
   }
 
   const roomMessages = currentGroup ? snapshot.messagesByRoom[currentGroup.roomCode] || [] : [];
   const isCurrentUserAdmin = currentGroup
-    ? currentGroup.creatorId === snapshot.currentUser.id
+    ? currentGroup.creatorId === snapshot.currentUser.id ||
+      Boolean(currentGroup.adminIds?.includes(snapshot.currentUser.id))
     : false;
   const activeProfile =
     snapshot.profiles[viewedProfileId || snapshot.currentUser.id] || snapshot.currentUser;
   const blockedUserIds = snapshot.settings.blockedUserIds || [];
   const removedContactIds = snapshot.settings.removedContactIds || [];
   const mutedRoomCodes = snapshot.settings.mutedRoomCodes || [];
+  const pinnedRoomCodes = snapshot.settings.pinnedRoomCodes || [];
   const contactPrefs = snapshot.settings.contactPrefs || {};
   const unreadByRoom: Record<string, UnreadRoomInfo> = snapshot.unreadByRoom || {};
   const totalUnreadCount = Object.values(unreadByRoom).reduce(
@@ -1273,9 +3180,6 @@ export default function App() {
   );
   const canDeleteRoom = Boolean(currentGroup);
 
-  const vaultProfilesList: UserProfile[] = Object.values(vaultAccounts)
-    .filter((v) => v.currentUser.id !== 'user-draft')
-    .map((v) => v.currentUser);
   const blockedUsersList: UserProfile[] = blockedUserIds
     .map((id) => snapshot.profiles[id])
     .filter((p): p is UserProfile => Boolean(p));
@@ -1285,28 +3189,69 @@ export default function App() {
       ? snapshot.posts
       : viewedProfileCache[activeProfile.id] || [];
 
+  const getRoomSendMeta = (targetRoomCode?: string | null) => {
+    if (!targetRoomCode) return undefined;
+    const cleanCode = normalizeRoomCode(targetRoomCode) || targetRoomCode;
+    const grp = snapshot.groups[cleanCode] || snapshot.groups[targetRoomCode];
+    if (!grp) return undefined;
+    const targetUserIds = Array.from(
+      new Set([
+        ...(grp.dmParticipantIds || []),
+        ...(grp.memberIds || []),
+        ...(grp.adminIds || []),
+        ...(grp.creatorId ? [grp.creatorId] : []),
+      ])
+    ).filter((id) => id && id !== snapshot.currentUser.id);
+    return { targetUserIds, roomGroup: grp };
+  };
+
+  const handleExitActiveRoom = () => {
+    setSnapshot((prev) => (prev ? { ...prev, activeRoomCode: null } : prev));
+    setMobileChatScreen('list');
+  };
+
   const openOrCreatePrivateChat = (targetUserId: string) => {
     if (targetUserId === snapshot.currentUser.id) return;
     const targetUser = snapshot.profiles[targetUserId];
     if (!targetUser) return;
     const dmCode = buildDmRoomCode(snapshot.currentUser.id, targetUserId);
     const existing = snapshot.groups[dmCode];
-    const dmGroup: GroupConfig = existing || {
-      roomCode: dmCode,
-      kind: 'dm',
-      dmParticipantIds: [snapshot.currentUser.id, targetUserId],
-      name: targetUser.name,
-      description: `Conversa privada 1-a-1 com @${targetUser.handle}`,
-      avatarUrl: targetUser.avatarUrl,
-      creatorId: snapshot.currentUser.id,
-      hostPeerId: peerId,
-      accentColor: 'indigo',
-      wallpaper: 'gradient',
-      allowMedia: true,
-      allowCalls: true,
-      requireApproval: false,
-      createdAt: Date.now(),
-    };
+    const dmGroup: GroupConfig = existing
+      ? {
+          ...existing,
+          kind: 'dm',
+          dmParticipantIds: Array.from(
+            new Set([
+              ...(existing.dmParticipantIds || []),
+              snapshot.currentUser.id,
+              targetUserId,
+            ])
+          ),
+          memberIds: Array.from(
+            new Set([
+              ...(existing.memberIds || []),
+              snapshot.currentUser.id,
+              targetUserId,
+            ])
+          ),
+        }
+      : {
+          roomCode: dmCode,
+          kind: 'dm',
+          dmParticipantIds: [snapshot.currentUser.id, targetUserId],
+          memberIds: [snapshot.currentUser.id, targetUserId],
+          name: targetUser.name,
+          description: `Conversa privada 1-a-1 com @${targetUser.handle}`,
+          avatarUrl: targetUser.avatarUrl,
+          creatorId: snapshot.currentUser.id,
+          hostPeerId: peerId,
+          accentColor: 'emerald',
+          wallpaper: 'minimal',
+          allowMedia: true,
+          allowCalls: true,
+          requireApproval: false,
+          createdAt: Date.now(),
+        };
 
     const nextRemoved = restoreSavedContact(removedContactIds, targetUserId);
     const nextSettings =
@@ -1321,6 +3266,7 @@ export default function App() {
             activeRoomCode: dmCode,
             settings: nextSettings,
             groups: { ...prev.groups, [dmCode]: dmGroup },
+            unreadByRoom: clearRoomUnread(prev.unreadByRoom || {}, dmCode),
             messagesByRoom: {
               ...prev.messagesByRoom,
               [dmCode]: prev.messagesByRoom[dmCode] || [
@@ -1331,7 +3277,7 @@ export default function App() {
                   senderName: 'Sistema',
                   senderHandle: 'sistema',
                   senderAvatar: '',
-                  text: `Conversa privada iniciada entre @${prev.currentUser.handle} e @${targetUser.handle}.`,
+                  text: `PV iniciado · ${prev.currentUser.name} é o anfitrião da conversa.`,
                   timestamp: Date.now(),
                   textStyle: 'normal',
                   bubbleEffect: 'none',
@@ -1347,10 +3293,49 @@ export default function App() {
           }
         : prev
     );
+    sendAndPersistChatEvent(
+      { kind: 'group:config', config: dmGroup },
+      { targetUserIds: [targetUserId], roomGroup: dmGroup }
+    );
+    if (authTokenRef.current) {
+      fetch(`/api/chat/rooms/${encodeURIComponent(dmCode)}/messages`, {
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; group?: GroupConfig | null; messages?: ChatMessage[] } | null) => {
+          if (!data?.ok) return;
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const nextMsgs = Array.isArray(data.messages)
+              ? mergeMessageHistory(prev.messagesByRoom[dmCode] || [], data.messages)
+              : prev.messagesByRoom[dmCode] || [];
+            return {
+              ...prev,
+              groups: data.group
+                ? {
+                    ...prev.groups,
+                    [dmCode]: mergeGroupConfigForUser(
+                      prev.groups[dmCode],
+                      { ...data.group, roomCode: dmCode },
+                      prev.currentUser.id,
+                      prev.profiles
+                    ),
+                  }
+                : prev.groups,
+              messagesByRoom: {
+                ...prev.messagesByRoom,
+                [dmCode]: nextMsgs,
+              },
+            };
+          });
+        })
+        .catch(() => {});
+    }
     if (nextRemoved !== removedContactIds) {
       void syncAccountToServer({ settings: nextSettings });
     }
     setShowRoomSwitcher(false);
+    setMobileChatScreen('thread');
     setActiveSection('chat');
   };
 
@@ -1362,6 +3347,19 @@ export default function App() {
     attachments: ChatAttachment[];
     replyTo?: ChatMessage['replyTo'];
     poll?: ChatMessage['poll'];
+    checklist?: ChatChecklistPayload;
+    sharedContact?: ChatSharedContactPayload;
+    location?: ChatLocationPayload;
+    highlightCard?: ChatMessage['highlightCard'];
+    countdown?: ChatMessage['countdown'];
+    game?: ChatGamePayload;
+    luckyDraw?: ChatLuckyDrawPayload;
+    codeBlock?: ChatMessage['codeBlock'];
+    eventCard?: ChatMessage['eventCard'];
+    moodCheck?: ChatMessage['moodCheck'];
+    note?: ChatMessage['note'];
+    reminder?: ChatMessage['reminder'];
+    onceView?: boolean;
     selfDestructSec?: number;
   }) => {
     if (!currentGroup) return;
@@ -1371,6 +3369,17 @@ export default function App() {
         ? payload.selfDestructSec
         : undefined;
 
+    const preparedAttachments: ChatAttachment[] = payload.attachments.map((att) => {
+      if (att.codePacket && !att.codeTransferId) {
+        return {
+          ...att,
+          codeTransferId: `tr-${now}-${Math.random().toString(36).slice(2, 8)}`,
+          transferProgress: 100,
+        };
+      }
+      return att;
+    });
+
     const msg: ChatMessage = {
       id: `msg-${now}-${Math.random().toString(36).slice(2, 6)}`,
       roomCode: currentGroup.roomCode,
@@ -1378,28 +3387,352 @@ export default function App() {
       senderName: snapshot.currentUser.name,
       senderHandle: snapshot.currentUser.handle,
       senderAvatar: snapshot.currentUser.avatarUrl,
-      senderColor: snapshot.currentUser.accentColor || '#3b82f6',
+      senderColor: snapshot.currentUser.accentColor || '#18181b',
       text: payload.text,
       timestamp: now,
       selfDestructSec,
       expiresAt: selfDestructSec ? now + selfDestructSec * 1000 : undefined,
+      onceView: payload.onceView,
+      openedBy: payload.onceView ? [] : undefined,
+      location: payload.location,
+      highlightCard: payload.highlightCard,
+      countdown: payload.countdown,
+      game: payload.game,
+      luckyDraw: payload.luckyDraw,
+      codeBlock: payload.codeBlock,
+      eventCard: payload.eventCard,
+      moodCheck: payload.moodCheck,
+      note: payload.note,
+      reminder: payload.reminder,
       textStyle: payload.textStyle,
       bubbleEffect: payload.bubbleEffect,
       screenEffect: payload.screenEffect,
-      attachments: payload.attachments,
+      attachments: preparedAttachments,
       replyTo: payload.replyTo,
       poll: payload.poll,
+      checklist: payload.checklist,
+      sharedContact: payload.sharedContact,
       reactions: {},
       deliveredTo: [snapshot.currentUser.id],
-      readBy: snapshot.settings.showReadReceipts ? [snapshot.currentUser.id] : [],
+      readBy: uiSettings.readReceipts ? [snapshot.currentUser.id] : [],
     };
 
     if (snapshot.settings.soundEnabled && !snapshot.settings.dndMode) {
       playUiChime('send');
     }
 
+    // Optimistic local render keeps full quality dataUrl + codePacket instantly
     applyMeshEvent({ kind: 'chat:message', message: msg });
-    meshRef.current?.sendMeshEvent({ kind: 'chat:message', message: msg });
+
+    const roomMeta = getRoomSendMeta(currentGroup.roomCode);
+    const hasCodePackets = preparedAttachments.some((a) => Boolean(a.codePacket));
+    const hasUnencodedBinary = preparedAttachments.some(
+      (a) => !a.codePacket && Boolean(a.dataUrl) && a.dataUrl.length > 64_000
+    );
+
+    const transmitPrepared = (finalAttachments: ChatAttachment[]) => {
+      const wireAttachments: ChatAttachment[] = finalAttachments.map((att) => {
+        if (att.codePacket && att.codeTransferId) {
+          // Send lightweight metadata first so chat delivers in ~2ms; full data travels as PAPPO-CODE-V1 chunks
+          return {
+            ...att,
+            dataUrl: '',
+            codePacket: undefined,
+            transferProgress: 0,
+          };
+        }
+        return att;
+      });
+
+      const wireMsg: ChatMessage = {
+        ...msg,
+        attachments: wireAttachments,
+      };
+      sendAndPersistChatEvent({ kind: 'chat:message', message: wireMsg }, roomMeta);
+
+      for (const att of finalAttachments) {
+        if (att.codePacket && att.codeTransferId) {
+          const transferId = att.codeTransferId;
+          const attachmentId = att.id;
+          void meshRef.current?.sendFileCodeChunks({
+            roomCode: currentGroup.roomCode,
+            messageId: msg.id,
+            attachmentId,
+            transferId,
+            code: att.codePacket,
+            targetUserIds: roomMeta?.targetUserIds,
+          });
+        }
+      }
+    };
+
+    if (hasUnencodedBinary) {
+      void (async () => {
+        const enriched = await Promise.all(
+          preparedAttachments.map(async (att) => {
+            if (!att.codePacket && att.dataUrl && att.dataUrl.startsWith('data:')) {
+              try {
+                const { code, summary } = await dataUrlToCodePacket(
+                  att.dataUrl,
+                  att.name,
+                  att.mimeType
+                );
+                return {
+                  ...att,
+                  codeTransferId: `tr-${now}-${Math.random().toString(36).slice(2, 8)}`,
+                  codeCodec: summary.codec,
+                  codeChecksum: summary.checksum,
+                  codeLength: summary.encodedLength,
+                  codeRatio: summary.compressionRatio,
+                  codePacket: code,
+                  transferProgress: 100,
+                };
+              } catch {
+                return att;
+              }
+            }
+            return att;
+          })
+        );
+        transmitPrepared(enriched);
+      })();
+    } else if (hasCodePackets) {
+      transmitPrepared(preparedAttachments);
+    } else {
+      sendAndPersistChatEvent({ kind: 'chat:message', message: msg }, roomMeta);
+    }
+  };
+
+  const handleChatGameAction = (
+    messageId: string,
+    action: {
+      action: 'move' | 'join-team' | 'rematch';
+      cellIndex?: number;
+      column?: number;
+      rpsPick?: 'rock' | 'paper' | 'scissors';
+      side?: ChatGameSide;
+    }
+  ) => {
+    if (!currentGroup) return;
+    const ev: MeshEventPayload = {
+      kind: 'chat:game-move',
+      roomCode: currentGroup.roomCode,
+      messageId,
+      action: action.action,
+      userId: snapshot.currentUser.id,
+      userName: snapshot.currentUser.name,
+      cellIndex: action.cellIndex,
+      column: action.column,
+      rpsPick: action.rpsPick,
+      side: action.side,
+      now: Date.now(),
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
+  };
+
+  const handleToggleChecklistItem = (messageId: string, itemId: string) => {
+    if (!currentGroup) return;
+    const ev: MeshEventPayload = {
+      kind: 'chat:checklist-toggle',
+      roomCode: currentGroup.roomCode,
+      messageId,
+      itemId,
+      userId: snapshot.currentUser.id,
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
+  };
+
+  const handleEventRsvp = (messageId: string, status: 'going' | 'maybe' | 'declined') => {
+    if (!currentGroup) return;
+    const ev: MeshEventPayload = {
+      kind: 'chat:event-rsvp',
+      roomCode: currentGroup.roomCode,
+      messageId,
+      userId: snapshot.currentUser.id,
+      status,
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
+  };
+
+  const handleMoodVote = (messageId: string, optionId: string) => {
+    if (!currentGroup) return;
+    const ev: MeshEventPayload = {
+      kind: 'chat:mood-vote',
+      roomCode: currentGroup.roomCode,
+      messageId,
+      optionId,
+      userId: snapshot.currentUser.id,
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
+  };
+
+  const handleUpdateGroup = (updated: GroupConfig) => {
+    const prevGroup = snapshot.groups[updated.roomCode];
+    const stamped: GroupConfig = { ...updated, updatedAt: Date.now() };
+    const prevWpJson = JSON.stringify(prevGroup?.customWallpaper || null);
+    const nextWpJson = JSON.stringify(stamped.customWallpaper || null);
+    if (prevWpJson !== nextWpJson && stamped.kind === 'group') {
+      setPappoWallpapers((prev) => {
+        if (!prev[stamped.roomCode]) return prev;
+        const copy = { ...prev };
+        delete copy[stamped.roomCode];
+        return copy;
+      });
+    }
+    const ev: MeshEventPayload = { kind: 'group:config', config: stamped };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, {
+      ...(getRoomSendMeta(stamped.roomCode) || {}),
+      roomGroup: stamped,
+      targetUserIds: Array.from(
+        new Set([
+          ...(prevGroup?.memberIds || []),
+          ...(stamped.memberIds || []),
+          ...(stamped.removedMemberIds || []),
+        ])
+      ).filter(Boolean),
+    });
+
+    if (prevGroup && stamped.kind === 'group') {
+      const summaries = describeGroupChanges(prevGroup, stamped, snapshot.currentUser.name);
+      if (summaries.length > 0) {
+        const sysMsg: ChatMessage = {
+          id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          roomCode: stamped.roomCode,
+          senderId: snapshot.currentUser.id,
+          senderName: snapshot.currentUser.name,
+          senderHandle: snapshot.currentUser.handle,
+          senderAvatar: snapshot.currentUser.avatarUrl,
+          text: summaries.slice(0, 3).join(' · '),
+          textStyle: 'normal',
+          bubbleEffect: 'none',
+          screenEffect: 'none',
+          timestamp: Date.now(),
+          attachments: [],
+          reactions: {},
+          systemEvent: true,
+          deliveredTo: [snapshot.currentUser.id],
+          readBy: [snapshot.currentUser.id],
+        };
+        const msgEv: MeshEventPayload = { kind: 'chat:message', message: sysMsg };
+        applyMeshEvent(msgEv);
+        sendAndPersistChatEvent(msgEv, {
+          ...(getRoomSendMeta(stamped.roomCode) || {}),
+          roomGroup: stamped,
+        });
+      }
+    }
+  };
+
+  const handleMarkOnceOpened = (roomCode: string, messageId: string) => {
+    const ev: MeshEventPayload = {
+      kind: 'chat:once-opened',
+      roomCode,
+      messageId,
+      userId: snapshot.currentUser.id,
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(roomCode));
+  };
+
+  const handleToggleStarMessage = (messageId: string) => {
+    if (!currentGroup) return;
+    const code = currentGroup.roomCode;
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const list = prev.messagesByRoom[code] || [];
+      return {
+        ...prev,
+        messagesByRoom: {
+          ...prev.messagesByRoom,
+          [code]: list.map((m) => {
+            if (m.id !== messageId) return m;
+            const current = m.starredBy || [];
+            const has = current.includes(prev.currentUser.id);
+            return {
+              ...m,
+              starredBy: has
+                ? current.filter((id) => id !== prev.currentUser.id)
+                : [...current, prev.currentUser.id],
+            };
+          }),
+        },
+      };
+    });
+  };
+
+  const handleForwardMessage = (targetRoomCode: string, origMsg: ChatMessage) => {
+    const now = Date.now();
+    const forwarded: ChatMessage = {
+      id: `msg-fwd-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      roomCode: targetRoomCode,
+      senderId: snapshot.currentUser.id,
+      senderName: snapshot.currentUser.name,
+      senderHandle: snapshot.currentUser.handle,
+      senderAvatar: snapshot.currentUser.avatarUrl,
+      senderColor: snapshot.currentUser.accentColor || '#18181b',
+      text: origMsg.text,
+      timestamp: now,
+      forwardedFrom: origMsg.senderName,
+      location: origMsg.location,
+      highlightCard: origMsg.highlightCard,
+      countdown: origMsg.countdown,
+      luckyDraw: origMsg.luckyDraw,
+      codeBlock: origMsg.codeBlock,
+      note: origMsg.note,
+      reminder: origMsg.reminder,
+      poll: origMsg.poll,
+      checklist: origMsg.checklist,
+      eventCard: origMsg.eventCard,
+      moodCheck: origMsg.moodCheck,
+      textStyle: origMsg.textStyle,
+      bubbleEffect: 'none',
+      screenEffect: 'none',
+      attachments: origMsg.attachments,
+      reactions: {},
+      deliveredTo: [snapshot.currentUser.id],
+      readBy: uiSettings.readReceipts ? [snapshot.currentUser.id] : [],
+    };
+    applyMeshEvent({ kind: 'chat:message', message: forwarded });
+    sendAndPersistChatEvent(
+      { kind: 'chat:message', message: forwarded },
+      getRoomSendMeta(targetRoomCode)
+    );
+  };
+
+  const handleUpdateCodeBlock = (
+    messageId: string,
+    newCode: string,
+    language: string,
+    title?: string
+  ) => {
+    if (!currentGroup) return;
+    const code = currentGroup.roomCode;
+    const ev: MeshEventPayload = {
+      kind: 'chat:code-update',
+      roomCode: code,
+      messageId,
+      newCode,
+      language,
+      title,
+      editedAt: Date.now(),
+    };
+    applyMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(code));
+    notifyPappo('Código atualizado para todos.');
+  };
+
+  const handleTogglePinnedRoom = (roomCode: string) => {
+    const list = snapshot.settings.pinnedRoomCodes || [];
+    const exists = list.includes(roomCode);
+    const nextPinned = exists ? list.filter((c) => c !== roomCode) : [...list, roomCode];
+    const nextSettings = { ...snapshot.settings, pinnedRoomCodes: nextPinned };
+    setSnapshot((prev) => (prev ? { ...prev, settings: nextSettings } : prev));
+    void syncAccountToServer({ settings: nextSettings });
   };
 
   const handleEditMessage = (messageId: string, newText: string) => {
@@ -1412,7 +3745,7 @@ export default function App() {
       editedAt: Date.now(),
     };
     applyMeshEvent(ev);
-    meshRef.current?.sendMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
   };
 
   const handleDeleteMessage = (messageId: string) => {
@@ -1423,7 +3756,7 @@ export default function App() {
       messageId,
     };
     applyMeshEvent(ev);
-    meshRef.current?.sendMeshEvent(ev);
+    sendAndPersistChatEvent(ev, getRoomSendMeta(currentGroup.roomCode));
   };
 
   const handleClearConversation = (roomCode: string) => {
@@ -1459,6 +3792,7 @@ export default function App() {
   };
 
   const handleDeleteConversation = (roomCode: string) => {
+    meshRef.current?.notifyLeaveGroup(roomCode);
     setSnapshot((prev) => {
       if (!prev) return prev;
       const nextState = leaveOrDeleteGroupFromState(
@@ -1575,18 +3909,28 @@ export default function App() {
             ...prev,
             currentUser: updatedProfile,
             profiles: { ...prev.profiles, [updatedProfile.id]: updatedProfile },
+            groups: applyProfileUpdateToGroups(prev.groups, updatedProfile, prev.currentUser.id),
           }
         : prev
     );
-    meshRef.current?.updateUserProfile(updatedProfile);
+    meshRef.current?.updateUserProfile(updatedProfile, authTokenRef.current);
     meshRef.current?.sendMeshEvent({ kind: 'profile:update', profile: updatedProfile });
     void syncAccountToServer({ profile: updatedProfile });
   };
 
   const handleCreateSticker = (sticker: StickerItem) => {
-    const nextStickers = [sticker, ...(snapshot.stickers || [])];
-    setSnapshot((prev) => (prev ? { ...prev, stickers: nextStickers } : prev));
-    void syncAccountToServer({ stickers: nextStickers });
+    let computedStickers: StickerItem[] = [];
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      computedStickers = mergeUniqueStickers(prev.stickers, sticker);
+      return { ...prev, stickers: computedStickers };
+    });
+    if (computedStickers.length > 0) {
+      void syncAccountToServer({ stickers: computedStickers });
+    } else {
+      const nextStickers = mergeUniqueStickers(snapshot.stickers, sticker);
+      void syncAccountToServer({ stickers: nextStickers });
+    }
   };
 
   const handleDeleteSticker = (stickerId: string) => {
@@ -1602,28 +3946,15 @@ export default function App() {
       userId: snapshot.currentUser.id,
     };
     applyMeshEvent(ev);
-    setViewedProfileCache((prev) => {
-      const next: Record<string, SocialPost[]> = {};
-      for (const [uid, list] of Object.entries(prev)) {
-        next[uid] = list.map((p) => {
-          if (p.id !== postId) return p;
-          const liked = p.likedBy.includes(snapshot.currentUser.id);
-          return {
-            ...p,
-            likedBy: liked
-              ? p.likedBy.filter((id) => id !== snapshot.currentUser.id)
-              : [...p.likedBy, snapshot.currentUser.id],
-          };
-        });
-      }
-      return next;
-    });
-    meshRef.current?.sendMeshEvent(ev);
+    if (!authTokenRef.current) {
+      meshRef.current?.sendMeshEvent(ev);
+      return;
+    }
     fetch(`/api/posts/${encodeURIComponent(postId)}/like`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
+        Authorization: `Bearer ${authTokenRef.current}`,
       },
       body: JSON.stringify({ userId: snapshot.currentUser.id }),
     }).catch(() => {});
@@ -1689,51 +4020,191 @@ export default function App() {
   };
 
   const handleToggleReaction = (messageId: string, emoji: TapbackEmoji) => {
+    if (!currentGroup) return;
     const event: MeshEventPayload = {
       kind: 'chat:reaction',
+      roomCode: currentGroup.roomCode,
       messageId,
       emoji,
       userId: snapshot.currentUser.id,
     };
     applyMeshEvent(event);
-    meshRef.current?.sendMeshEvent(event);
+    sendAndPersistChatEvent(event, getRoomSendMeta(currentGroup.roomCode));
   };
 
   const handleTogglePin = (messageId: string) => {
+    if (!currentGroup) return;
     const target = roomMessages.find((m) => m.id === messageId);
     const event: MeshEventPayload = {
       kind: 'chat:pin',
+      roomCode: currentGroup.roomCode,
       messageId,
       pinned: !target?.pinned,
     };
     applyMeshEvent(event);
-    meshRef.current?.sendMeshEvent(event);
+    sendAndPersistChatEvent(event, getRoomSendMeta(currentGroup.roomCode));
   };
 
   const handleVotePoll = (messageId: string, optionId: string) => {
+    if (!currentGroup) return;
     const event: MeshEventPayload = {
       kind: 'chat:poll-vote',
+      roomCode: currentGroup.roomCode,
       messageId,
       optionId,
       userId: snapshot.currentUser.id,
     };
     applyMeshEvent(event);
-    meshRef.current?.sendMeshEvent(event);
+    sendAndPersistChatEvent(event, getRoomSendMeta(currentGroup.roomCode));
   };
 
-  const handleStartCall = (mode: 'audio' | 'video') => {
-    if (!currentGroup) return;
+  const emitCallLog = (
+    roomCode: string,
+    mode: 'audio' | 'video',
+    status: 'started' | 'ended' | 'missed' | 'rejected',
+    durationSec?: number
+  ) => {
+    if (!roomCode) return;
+    const now = Date.now();
+    const label = mode === 'video' ? 'Chamada de vídeo' : 'Chamada de áudio';
+    const text =
+      status === 'rejected'
+        ? `${label} recusada`
+        : status === 'missed'
+        ? `${label} não atendida`
+        : label;
+    const callMsg: ChatMessage = {
+      id: `msg-call-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      roomCode,
+      senderId: snapshot.currentUser.id,
+      senderName: snapshot.currentUser.name,
+      senderHandle: snapshot.currentUser.handle,
+      senderAvatar: snapshot.currentUser.avatarUrl,
+      senderColor: snapshot.currentUser.accentColor || '#18181b',
+      text,
+      timestamp: now,
+      textStyle: 'normal',
+      bubbleEffect: 'none',
+      screenEffect: 'none',
+      attachments: [],
+      reactions: {},
+      deliveredTo: [snapshot.currentUser.id],
+      readBy: snapshot.settings.showReadReceipts ? [snapshot.currentUser.id] : [],
+      callLog: { mode, status, durationSec },
+    };
+    applyMeshEvent({ kind: 'chat:message', message: callMsg });
+    sendAndPersistChatEvent(
+      { kind: 'chat:message', message: callMsg },
+      getRoomSendMeta(roomCode)
+    );
+  };
+
+  const startCallInTargetGroup = (targetGroup: GroupConfig, mode: 'audio' | 'video') => {
     const callId = `call-${Date.now()}`;
+    const targetUserIds = resolveCallTargetUserIds(
+      targetGroup,
+      peers.map((p) => p.userId),
+      [],
+      snapshot.currentUser.id
+    );
+    const dmPartnerId =
+      targetGroup.kind === 'dm'
+        ? targetGroup.dmParticipantIds?.find((id) => id !== snapshot.currentUser.id)
+        : undefined;
+    const callTitle =
+      (dmPartnerId && (contactPrefs[dmPartnerId]?.alias || snapshot.profiles[dmPartnerId]?.name)) ||
+      targetGroup.name;
+
+    callReactionTimersRef.current.forEach((t) => window.clearTimeout(t));
+    callReactionTimersRef.current = [];
+    setCallMinimized(false);
+    setRemoteCallStates({});
+    setCallReactions([]);
+    setCallChatMessages([]);
     setActiveCall({
       callId,
-      roomCode: currentGroup.roomCode,
+      roomCode: targetGroup.roomCode,
+      groupName: callTitle,
       mode,
       initiatorId: snapshot.currentUser.id,
       startedAt: Date.now(),
       participants: [snapshot.currentUser.id],
-      status: 'active',
+      peerIds: [],
+      status: 'ringing',
     });
-    meshRef.current?.sendCallInvite(callId, mode);
+    meshRef.current?.sendCallInvite(callId, mode, {
+      roomCode: targetGroup.roomCode,
+      groupName: callTitle,
+      targetUserIds,
+    });
+  };
+
+  const handleStartCall = (mode: 'audio' | 'video') => {
+    if (!currentGroup) return;
+    startCallInTargetGroup(currentGroup, mode);
+  };
+
+  const handleStartCallInRoom = (roomCode: string, mode: 'audio' | 'video') => {
+    const targetGroup = snapshot.groups[roomCode];
+    if (!targetGroup) return;
+    startCallInTargetGroup(targetGroup, mode);
+  };
+
+  const handleStartCallWithUser = (targetUserId: string, mode: 'audio' | 'video') => {
+    if (targetUserId === snapshot.currentUser.id) return;
+    const targetUser = snapshot.profiles[targetUserId];
+    if (!targetUser) return;
+    const dmCode = buildDmRoomCode(snapshot.currentUser.id, targetUserId);
+    const existing = snapshot.groups[dmCode];
+    const dmGroup: GroupConfig = existing
+      ? {
+          ...existing,
+          kind: 'dm',
+          dmParticipantIds: Array.from(
+            new Set([...(existing.dmParticipantIds || []), snapshot.currentUser.id, targetUserId])
+          ),
+          memberIds: Array.from(
+            new Set([...(existing.memberIds || []), snapshot.currentUser.id, targetUserId])
+          ),
+        }
+      : {
+          roomCode: dmCode,
+          kind: 'dm',
+          dmParticipantIds: [snapshot.currentUser.id, targetUserId],
+          memberIds: [snapshot.currentUser.id, targetUserId],
+          name: targetUser.name,
+          description: `Conversa privada 1-a-1 com @${targetUser.handle}`,
+          avatarUrl: targetUser.avatarUrl,
+          creatorId: snapshot.currentUser.id,
+          hostPeerId: peerId,
+          accentColor: 'emerald',
+          wallpaper: 'minimal',
+          allowMedia: true,
+          allowCalls: true,
+          requireApproval: false,
+          createdAt: Date.now(),
+        };
+
+    if (!existing) {
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              groups: { ...prev.groups, [dmCode]: dmGroup },
+              messagesByRoom: {
+                ...prev.messagesByRoom,
+                [dmCode]: prev.messagesByRoom[dmCode] || [],
+              },
+            }
+          : prev
+      );
+      sendAndPersistChatEvent(
+        { kind: 'group:config', config: dmGroup },
+        { targetUserIds: [targetUserId], roomGroup: dmGroup }
+      );
+    }
+
+    startCallInTargetGroup(dmGroup, mode);
   };
 
   const handleSharePostToChat = (post: SocialPost) => {
@@ -1770,7 +4241,11 @@ export default function App() {
       readBy: [snapshot.currentUser.id],
     };
     applyMeshEvent({ kind: 'chat:message', message: msg });
-    meshRef.current?.sendMeshEvent({ kind: 'chat:message', message: msg });
+    sendAndPersistChatEvent(
+      { kind: 'chat:message', message: msg },
+      getRoomSendMeta(currentGroup.roomCode)
+    );
+    setMobileChatScreen('thread');
     setActiveSection('chat');
   };
 
@@ -1781,7 +4256,627 @@ export default function App() {
       userId: snapshot.currentUser.id,
     };
     applyMeshEvent(ev);
+    if (!authTokenRef.current) {
+      meshRef.current?.sendMeshEvent(ev);
+      return;
+    }
+    fetch(`/api/posts/${encodeURIComponent(postId)}/repost`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authTokenRef.current}`,
+      },
+      body: JSON.stringify({ userId: snapshot.currentUser.id }),
+    }).catch(() => {});
+  };
+
+  const handleToggleSavePost = (postId: string) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        posts: prev.posts.map((p) => {
+          if (p.id !== postId) return p;
+          const saved = p.savedBy.includes(prev.currentUser.id);
+          return {
+            ...p,
+            savedBy: saved
+              ? p.savedBy.filter((id) => id !== prev.currentUser.id)
+              : [...p.savedBy, prev.currentUser.id],
+          };
+        }),
+      };
+    });
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+      }).catch(() => {});
+    }
+  };
+
+  const handleAddComment = (
+    postId: string,
+    text: string,
+    options?: {
+      gifUrl?: string;
+      stickerUrl?: string;
+      stickerName?: string;
+      stickerLabel?: string;
+      replyToCommentId?: string;
+      replyToAuthorId?: string;
+      replyToAuthorName?: string;
+    }
+  ) => {
+    const clean = text.trim();
+    if (!clean && !options?.stickerUrl) return;
+    const targetPost =
+      snapshot.posts.find((p) => p.id === postId) ||
+      Object.values(viewedProfileCache)
+        .flat()
+        .find((p) => p.id === postId);
+    if (targetPost?.commentsDisabled) return;
+
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/comment`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({
+          text: clean,
+          replyToCommentId: options?.replyToCommentId,
+          replyToAuthorId: options?.replyToAuthorId,
+          replyToAuthorName: options?.replyToAuthorName,
+          stickerUrl: options?.stickerUrl,
+          stickerName: options?.stickerName,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; comment?: SocialPost['comments'][number] } | null) => {
+          if (data?.ok && data.comment) {
+            const ev: MeshEventPayload = {
+              kind: 'social:post-comment',
+              postId,
+              comment: data.comment,
+            };
+            applyMeshEvent(ev);
+            meshRef.current?.sendMeshEvent(ev);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    const comment: SocialPost['comments'][number] = {
+      id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      authorId: snapshot.currentUser.id,
+      authorName: snapshot.currentUser.name,
+      authorHandle: snapshot.currentUser.handle,
+      authorAvatar: snapshot.currentUser.avatarUrl,
+      text: clean,
+      timestamp: Date.now(),
+      likedBy: [],
+      replyToCommentId: options?.replyToCommentId,
+      replyToAuthorId: options?.replyToAuthorId,
+      replyToAuthorName: options?.replyToAuthorName,
+      stickerUrl: options?.stickerUrl,
+      stickerName: options?.stickerName,
+    };
+    const ev: MeshEventPayload = { kind: 'social:post-comment', postId, comment };
+    applyMeshEvent(ev);
     meshRef.current?.sendMeshEvent(ev);
+  };
+
+  const handleToggleCommentLike = (postId: string, commentId: string) => {
+    const ev: MeshEventPayload = {
+      kind: 'social:comment-like',
+      postId,
+      commentId,
+      userId: snapshot.currentUser.id,
+    };
+    applyMeshEvent(ev);
+    if (!authTokenRef.current) {
+      meshRef.current?.sendMeshEvent(ev);
+      return;
+    }
+    fetch(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/like`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authTokenRef.current}` },
+    }).catch(() => {});
+  };
+
+  const handleDeleteComment = (postId: string, commentId: string) => {
+    const ev: MeshEventPayload = {
+      kind: 'social:comment-delete',
+      postId,
+      commentId,
+    };
+    applyMeshEvent(ev);
+    meshRef.current?.sendMeshEvent(ev);
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleTogglePinComment = (postId: string, commentId: string) => {
+    const targetPost =
+      snapshot.posts.find((p) => p.id === postId) ||
+      Object.values(viewedProfileCache)
+        .flat()
+        .find((p) => p.id === postId);
+    if (!targetPost || targetPost.authorId !== snapshot.currentUser.id) return;
+    const result = togglePinCommentId(targetPost.pinnedCommentIds, commentId);
+    if (result.limitReached) return;
+    const ev: MeshEventPayload = {
+      kind: 'social:comment-pin',
+      postId,
+      pinnedCommentIds: result.pinnedIds,
+    };
+    applyMeshEvent(ev);
+    meshRef.current?.sendMeshEvent(ev);
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/pin`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleToggleCommentsDisabled = (postId: string, disabled: boolean) => {
+    const targetPost =
+      snapshot.posts.find((p) => p.id === postId) ||
+      Object.values(viewedProfileCache)
+        .flat()
+        .find((p) => p.id === postId);
+    if (!targetPost || targetPost.authorId !== snapshot.currentUser.id) return;
+    const ev: MeshEventPayload = {
+      kind: 'social:post-settings',
+      postId,
+      commentsDisabled: disabled,
+    };
+    applyMeshEvent(ev);
+    meshRef.current?.sendMeshEvent(ev);
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/comments-settings`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ commentsDisabled: disabled }),
+      }).catch(() => {});
+    }
+  };
+
+  const handleVotePostPoll = (postId: string, optionId: string) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        posts: prev.posts.map((p) => {
+          if (p.id !== postId || !p.poll) return p;
+          const allowMultiple = p.poll.allowMultiple;
+          return {
+            ...p,
+            poll: {
+              ...p.poll,
+              options: p.poll.options.map((opt) => {
+                const voted = opt.voterIds.includes(prev.currentUser.id);
+                if (opt.id === optionId) {
+                  return {
+                    ...opt,
+                    voterIds: voted
+                      ? opt.voterIds.filter((v) => v !== prev.currentUser.id)
+                      : [...opt.voterIds, prev.currentUser.id],
+                  };
+                }
+                return allowMultiple
+                  ? opt
+                  : { ...opt, voterIds: opt.voterIds.filter((v) => v !== prev.currentUser.id) };
+              }),
+            },
+          };
+        }),
+      };
+    });
+    if (authTokenRef.current) {
+      fetch(`/api/posts/${encodeURIComponent(postId)}/poll-vote`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ optionId }),
+      }).catch(() => {});
+    }
+  };
+
+  const handlePublishPost = (post: SocialPost) => {
+    const cleanPost: SocialPost = {
+      ...post,
+      repostedBy: post.repostedBy || [],
+      likedBy: post.likedBy || [],
+      savedBy: post.savedBy || [],
+      comments: post.comments || [],
+    };
+    applyMeshEvent({ kind: 'social:post', post: cleanPost });
+    meshRef.current?.sendMeshEvent({ kind: 'social:post', post: cleanPost });
+    fetch('/api/posts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
+      },
+      body: JSON.stringify({ post: cleanPost }),
+    }).catch(() => {});
+  };
+
+  const handlePublishStory = (story: StoryItem) => {
+    applyMeshEvent({ kind: 'social:story', story });
+    meshRef.current?.sendMeshEvent({ kind: 'social:story', story });
+    fetch('/api/stories', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
+      },
+      body: JSON.stringify({ story }),
+    }).catch(() => {});
+  };
+
+  const handleFollowRequest = (targetUserId: string) => {
+    const target = snapshot.profiles[targetUserId];
+    const existingIdx = snapshot.followRelations.findIndex(
+      (r) => r.fromUserId === snapshot.currentUser.id && r.toUserId === targetUserId
+    );
+    if (authTokenRef.current) {
+      fetch('/api/follows', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ toUserId: targetUserId, action: existingIdx >= 0 ? 'unfollow' : 'follow' }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; relation?: FollowRelation; status?: string } | null) => {
+          if (!data?.ok) return;
+          if (data.status === 'none') {
+            applyMeshEvent({
+              kind: 'social:follow-respond',
+              fromUserId: snapshot.currentUser.id,
+              toUserId: targetUserId,
+              status: 'rejected',
+            });
+            void syncServerFeed();
+            return;
+          }
+          if (data.relation) {
+            setSnapshot((prev) => {
+              if (!prev) return prev;
+              const filtered = prev.followRelations.filter(
+                (r) => !(r.fromUserId === snapshot.currentUser.id && r.toUserId === targetUserId)
+              );
+              return { ...prev, followRelations: [...filtered, data.relation!] };
+            });
+            void syncServerFeed();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (!target) return;
+    const offlineResult = toggleOrCancelFollowRelation(
+      snapshot.followRelations,
+      snapshot.currentUser.id,
+      target
+    );
+    if (offlineResult.nextStatus === 'none') {
+      const cancelEv: MeshEventPayload = {
+        kind: 'social:follow-respond',
+        fromUserId: snapshot.currentUser.id,
+        toUserId: targetUserId,
+        status: 'rejected',
+      };
+      applyMeshEvent(cancelEv);
+      meshRef.current?.sendMeshEvent(cancelEv);
+      return;
+    }
+
+    const rel = offlineResult.relations.find(
+      (r) => r.fromUserId === snapshot.currentUser.id && r.toUserId === targetUserId
+    );
+    if (!rel) return;
+    const ev: MeshEventPayload = { kind: 'social:follow-request', relation: rel };
+    applyMeshEvent(ev);
+    meshRef.current?.sendMeshEvent(ev);
+  };
+
+  const handleRespondFollow = (fromUserId: string, status: 'accepted' | 'rejected') => {
+    const ev: MeshEventPayload = {
+      kind: 'social:follow-respond',
+      fromUserId,
+      toUserId: snapshot.currentUser.id,
+      status,
+    };
+    applyMeshEvent(ev);
+    meshRef.current?.sendMeshEvent(ev);
+    if (authTokenRef.current) {
+      fetch('/api/follows/respond', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ fromUserId, status }),
+      }).catch(() => {});
+    }
+  };
+
+  const handleRemoveFollower = (followerUserId: string) => {
+    if (!followerUserId || followerUserId === snapshot.currentUser.id) return;
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            followRelations: removeFollowerRelation(
+              prev.followRelations,
+              prev.currentUser.id,
+              followerUserId
+            ),
+          }
+        : prev
+    );
+    const ev: MeshEventPayload = {
+      kind: 'social:follow-respond',
+      fromUserId: followerUserId,
+      toUserId: snapshot.currentUser.id,
+      status: 'rejected',
+    };
+    meshRef.current?.sendMeshEvent(ev);
+    if (authTokenRef.current) {
+      fetch(`/api/follows/follower/${encodeURIComponent(followerUserId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        notifications: (prev.notifications || []).map((n) => ({ ...n, read: true })),
+      };
+    });
+    if (authTokenRef.current) {
+      fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleClearNotifications = () => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        notifications: [],
+      };
+    });
+    if (authTokenRef.current) {
+      fetch('/api/notifications', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authTokenRef.current}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleUpdateProfile = (updatedProfile: UserProfile) => {
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            currentUser: updatedProfile,
+            profiles: { ...prev.profiles, [updatedProfile.id]: updatedProfile },
+            groups: applyProfileUpdateToGroups(prev.groups, updatedProfile, prev.currentUser.id),
+          }
+        : prev
+    );
+    meshRef.current?.updateUserProfile(updatedProfile, authTokenRef.current);
+    meshRef.current?.sendMeshEvent({ kind: 'profile:update', profile: updatedProfile });
+    void syncAccountToServer({ profile: updatedProfile });
+  };
+
+  const handleToggleNotifyUser = (targetUserId: string) => {
+    if (!targetUserId || targetUserId === snapshot.currentUser.id) return;
+    const currentMuted = snapshot.settings.mutedNotificationUserIds || [];
+    const isMuted = currentMuted.includes(targetUserId);
+    const nextMuted = isMuted
+      ? currentMuted.filter((id) => id !== targetUserId)
+      : [...currentMuted, targetUserId];
+    const nextSettings = {
+      ...snapshot.settings,
+      mutedNotificationUserIds: nextMuted,
+    };
+    setSnapshot((prev) => (prev ? { ...prev, settings: nextSettings } : prev));
+    void syncAccountToServer({ settings: nextSettings });
+  };
+
+  const handleMarkStoryViewed = (storyId: string) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const already = prev.stories
+        .find((s) => s.id === storyId)
+        ?.viewedBy.includes(prev.currentUser.id);
+      if (already) return prev;
+      return {
+        ...prev,
+        stories: prev.stories.map((s) =>
+          s.id === storyId ? { ...s, viewedBy: [...s.viewedBy, prev.currentUser.id] } : s
+        ),
+      };
+    });
+  };
+
+  const handlePinStoryToHighlight = (storyId: string, highlightTitle: string) => {
+    const story = snapshot.stories.find((s) => s.id === storyId);
+    if (!story) return;
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const existing = prev.highlights.find(
+        (h) =>
+          h.ownerId === prev.currentUser.id &&
+          h.title.toLowerCase() === highlightTitle.toLowerCase()
+      );
+      if (existing) {
+        return {
+          ...prev,
+          highlights: prev.highlights.map((h) =>
+            h.id === existing.id
+              ? { ...h, storyIds: Array.from(new Set([...h.storyIds, storyId])) }
+              : h
+          ),
+        };
+      }
+      const created: HighlightCollection = {
+        id: `hl-${Date.now()}`,
+        ownerId: prev.currentUser.id,
+        title: highlightTitle,
+        coverUrl: story.mediaUrl,
+        coverColor: '#18181b',
+        storyIds: [storyId],
+      };
+      return {
+        ...prev,
+        highlights: [...prev.highlights, created],
+      };
+    });
+  };
+
+  const handleReplyToStory = (authorId: string, replyText: string, story: StoryItem) => {
+    const clean = replyText.trim();
+    if (!clean || authorId === snapshot.currentUser.id) return;
+    const targetUser = snapshot.profiles[authorId];
+    if (!targetUser) return;
+    const dmCode = buildDmRoomCode(snapshot.currentUser.id, authorId);
+    const existing = snapshot.groups[dmCode];
+    const dmGroup: GroupConfig = existing || {
+      roomCode: dmCode,
+      kind: 'dm',
+      dmParticipantIds: [snapshot.currentUser.id, authorId],
+      memberIds: [snapshot.currentUser.id, authorId],
+      name: targetUser.name,
+      description: `Conversa privada 1-a-1 com @${targetUser.handle}`,
+      avatarUrl: targetUser.avatarUrl,
+      creatorId: snapshot.currentUser.id,
+      hostPeerId: peerId,
+      accentColor: 'emerald',
+      wallpaper: 'minimal',
+      allowMedia: true,
+      allowCalls: true,
+      requireApproval: false,
+      createdAt: Date.now(),
+    };
+    const msg: ChatMessage = {
+      id: `msg-story-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      roomCode: dmCode,
+      senderId: snapshot.currentUser.id,
+      senderName: snapshot.currentUser.name,
+      senderHandle: snapshot.currentUser.handle,
+      senderAvatar: snapshot.currentUser.avatarUrl,
+      senderColor: snapshot.currentUser.accentColor || '#18181b',
+      text: `Respondeu ao story${story.text ? ` ("${story.text.slice(0, 42)}")` : ''}: ${clean}`,
+      timestamp: Date.now(),
+      textStyle: 'normal',
+      bubbleEffect: 'gentle',
+      screenEffect: 'none',
+      attachments: [],
+      reactions: {},
+      deliveredTo: [snapshot.currentUser.id],
+      readBy: [snapshot.currentUser.id],
+    };
+
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            groups: { ...prev.groups, [dmCode]: dmGroup },
+            messagesByRoom: {
+              ...prev.messagesByRoom,
+              [dmCode]: mergeMessageHistory(prev.messagesByRoom[dmCode] || [], [msg]),
+            },
+          }
+        : prev
+    );
+    sendAndPersistChatEvent(
+      { kind: 'chat:message', message: msg },
+      { targetUserIds: [authorId], roomGroup: dmGroup }
+    );
+  };
+
+  const handleCreateHighlight = (hl: Omit<HighlightCollection, 'id'>) => {
+    const created: HighlightCollection = {
+      ...hl,
+      id: `hl-${Date.now().toString(36)}`,
+    };
+    setSnapshot((prev) =>
+      prev ? { ...prev, highlights: [...prev.highlights, created] } : prev
+    );
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token) {
+      return { ok: false, error: 'Sessão não autenticada no servidor. Entre com usuário e senha primeiro.' };
+    }
+    try {
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      return { ok: Boolean(res.ok && data.ok), error: data.error };
+    } catch {
+      return { ok: false, error: 'Erro de conexão com o servidor.' };
+    }
+  };
+
+  const handleDeleteServerAccount = async (): Promise<{ ok: boolean; error?: string }> => {
+    const token = authTokenRef.current;
+    if (token) {
+      try {
+        const res = await fetch('/api/auth/account', {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          const data = (await res.json()) as { error?: string };
+          return { ok: false, error: data.error || 'Falha ao excluir conta no servidor.' };
+        }
+      } catch {
+        return { ok: false, error: 'Erro de conexão ao excluir conta.' };
+      }
+    }
+    await handleDeleteAccount(snapshot.currentUser.id);
+    return { ok: true };
   };
 
   const handleUpdateThoughtBubble = (thoughtBubble: ThoughtBubble | null) => {
@@ -1798,6 +4893,9 @@ export default function App() {
   const handleSwitchAccount = (targetAccountId: string) => {
     const targetSnap = vaultAccounts[targetAccountId];
     if (!targetSnap) return;
+    const restoredToken = targetSnap.authToken || null;
+    authTokenRef.current = restoredToken;
+    setAuthToken(restoredToken);
     setActiveAccountId(targetAccountId);
     setViewedProfileId(targetSnap.currentUser.id);
     setActiveSection('profile');
@@ -1813,10 +4911,10 @@ export default function App() {
       name: cleanName,
       handle: cleanHandle,
       handleEditedCount: 0,
-      bio: 'Perfil individual conectado em tempo real no Pulso.',
+      bio: 'Perfil individual conectado em tempo real no Pappo®.',
       avatarUrl: '',
-      accentColor: '#6366f1',
-      isPrivate: true,
+      accentColor: '#18181b',
+      isPrivate: false,
       joinedAt: Date.now(),
     };
 
@@ -1852,6 +4950,7 @@ export default function App() {
     if (remainingIds.length === 0) {
       await clearLocalSnapshot();
       const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
+      authTokenRef.current = null;
       setAuthToken(null);
       setHasSavedDeviceAccount(false);
       setVaultAccounts({ [fresh.currentUser.id]: fresh });
@@ -1868,6 +4967,9 @@ export default function App() {
     const nextActiveId =
       activeAccountId === targetUserId ? remainingIds[0] : activeAccountId || remainingIds[0];
 
+    const restoredToken = nextVault[nextActiveId]?.authToken || null;
+    authTokenRef.current = restoredToken;
+    setAuthToken(restoredToken);
     setVaultAccounts(nextVault);
     setActiveAccountId(nextActiveId);
     setViewedProfileId(nextVault[nextActiveId].currentUser.id);
@@ -1878,22 +4980,68 @@ export default function App() {
     (r) => r.toUserId === snapshot.currentUser.id && r.status === 'pending'
   ).length;
 
-  const filteredConversations = Object.values(snapshot.groups).filter((grp) => {
-    if (conversationFilter === 'all') return true;
-    return grp.kind === conversationFilter;
-  });
+  const unreadNotifCount = (snapshot.notifications || []).filter((n) => !n.read).length;
+  const totalNotificationsBadge = unreadNotifCount + pendingFollowCount;
 
-  const fontScaleClass =
-    snapshot.settings.fontScale === 'compact'
-      ? 'text-[13px]'
-      : snapshot.settings.fontScale === 'comfortable'
-      ? 'text-[15px]'
-      : 'text-sm';
+  const mutedNotificationUserIds = snapshot.settings.mutedNotificationUserIds || [];
 
-  const glassSurfaceClass =
-    snapshot.settings.glassIntensity === 'liquid'
-      ? 'bg-white/75 dark:bg-zinc-900/65 backdrop-blur-2xl'
-      : 'bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md';
+  const filteredConversations = Object.values(snapshot.groups)
+    .filter((grp) => {
+      if (conversationFilter === 'groups' && grp.kind !== 'group') return false;
+      if (conversationFilter === 'unread' && !(unreadByRoom[grp.roomCode]?.count > 0)) return false;
+      if (conversationFilter === 'pinned' && !pinnedRoomCodes.includes(grp.roomCode)) return false;
+      if (conversationFilter === 'online') {
+        if (grp.kind !== 'dm') return false;
+        const pid = grp.dmParticipantIds?.find((id) => id !== snapshot.currentUser.id);
+        if (!pid || !isUserOnlineInMesh(pid, globalPeers, peers)) return false;
+      }
+      const q = sidebarSearch.trim().toLowerCase();
+      if (!q) return true;
+      const dmPartnerId =
+        grp.kind === 'dm'
+          ? grp.dmParticipantIds?.find((id) => id !== snapshot.currentUser.id)
+          : undefined;
+      const dmPartner = dmPartnerId ? snapshot.profiles[dmPartnerId] : undefined;
+      return (
+        grp.name.toLowerCase().includes(q) ||
+        grp.roomCode.toLowerCase().includes(q) ||
+        (dmPartner?.name || '').toLowerCase().includes(q) ||
+        (dmPartner?.handle || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      const aPin = pinnedRoomCodes.includes(a.roomCode) ? 1 : 0;
+      const bPin = pinnedRoomCodes.includes(b.roomCode) ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      if (uiSettings.chatSort === 'unread') {
+        const aUn = unreadByRoom[a.roomCode]?.count || 0;
+        const bUn = unreadByRoom[b.roomCode]?.count || 0;
+        if (aUn !== bUn) return bUn - aUn;
+      } else if (uiSettings.chatSort === 'az') {
+        return a.name.localeCompare(b.name, 'pt-BR');
+      }
+      const aMsgs = snapshot.messagesByRoom[a.roomCode] || [];
+      const bMsgs = snapshot.messagesByRoom[b.roomCode] || [];
+      const aTime = aMsgs[aMsgs.length - 1]?.timestamp || a.createdAt;
+      const bTime = bMsgs[bMsgs.length - 1]?.timestamp || b.createdAt;
+      return bTime - aTime;
+    });
+
+  const totalMessagesCount = Object.values(snapshot.messagesByRoom || {}).reduce(
+    (sum, list) => sum + (list?.length || 0),
+    0
+  );
+
+  const handleMarkAllRoomsRead = () => {
+    setSnapshot((prev) => (prev ? { ...prev, unreadByRoom: {} } : prev));
+    notifyPappo('Todas as conversas marcadas como lidas.');
+  };
+
+  const handleOpenPappoSettings = (tab: PappoSettingsTab = 'appearance', toolTab?: PappoToolTab) => {
+    setPappoSettingsTab(tab);
+    if (toolTab) setPappoToolTab(toolTab);
+    setShowSettings(true);
+  };
 
   const otherUsers = filterVisibleContacts(
     snapshot.profiles,
@@ -1903,583 +5051,918 @@ export default function App() {
   );
 
   const handleSignOutToAuthGate = () => {
+    authTokenRef.current = null;
     setAuthToken(null);
+    setSnapshot((prev) => (prev ? { ...prev, authToken: undefined } : prev));
     setViewedProfileCache({});
     setShowSettings(false);
     setHasEnteredApp(false);
   };
 
+  const handleRemoveDeviceAccount = (targetUserId: string) => {
+    const remaining: Record<string, LocalAppSnapshot> = {};
+    for (const [id, snap] of Object.entries(vaultAccounts)) {
+      if (id === 'user-draft' || snap.currentUser.id === 'user-draft') continue;
+      if (id === targetUserId || snap.currentUser.id === targetUserId) continue;
+      remaining[id] = snap;
+    }
+    const remainingIds = Object.keys(remaining);
+    if (remainingIds.length === 0) {
+      void clearLocalSnapshot();
+      const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
+      authTokenRef.current = null;
+      setAuthToken(null);
+      setHasSavedDeviceAccount(false);
+      setVaultAccounts({ [fresh.currentUser.id]: fresh });
+      setActiveAccountId(fresh.currentUser.id);
+      setViewedProfileId(fresh.currentUser.id);
+      setViewedProfileCache({});
+      setShowSettings(false);
+      setHasEnteredApp(false);
+      notifyPappo('Conta desconectada deste dispositivo.');
+      return;
+    }
+
+    const nextActiveId: string =
+      activeAccountId && activeAccountId !== targetUserId && remaining[activeAccountId]
+        ? activeAccountId
+        : remainingIds[0];
+    const nextActiveSnap = remaining[nextActiveId];
+    flushDeviceVaultNow({
+      activeAccountId: nextActiveId,
+      accounts: remaining,
+      updatedAt: Date.now(),
+    });
+    setVaultAccounts(remaining);
+    if (activeAccountId === targetUserId && nextActiveSnap) {
+      const nextToken = nextActiveSnap.authToken || null;
+      authTokenRef.current = nextToken;
+      setAuthToken(nextToken);
+      setActiveAccountId(nextActiveId);
+      setViewedProfileId(nextActiveSnap.currentUser.id);
+      setViewedProfileCache({});
+      setActiveSection(resolveStartSection(nextActiveSnap.settings.startView));
+    }
+    notifyPappo('Conta desconectada e removida deste dispositivo.');
+  };
+
+  const isMobileChatThread =
+    isMobileLayout && activeSection === 'chat' && Boolean(currentGroup) && mobileChatScreen === 'thread';
+  const showSidebarPanel = !isMobileLayout || (activeSection === 'chat' && !isMobileChatThread);
+  const showMainPanel = !isMobileLayout || activeSection !== 'chat' || isMobileChatThread;
+  const showMobileBottomNav = isMobileLayout && !isMobileChatThread;
+
+  const unreadRoomsCount = Object.values(unreadByRoom || {}).filter((u) => (u?.count || 0) > 0).length;
+  const onlinePeersCount = globalPeers.length;
+  const customWallpapersCount = Object.keys(pappoWallpapers || {}).length;
+
+  const formatSidebarTime = (ts?: number) => {
+    if (!ts) return '';
+    return new Date(ts).toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: uiSettings.timeFormat === '12h',
+    });
+  };
+
   return (
-    <div
-      className={`h-[100dvh] w-screen overflow-hidden flex flex-col md:flex-row bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 relative ${fontScaleClass} ${
-        isFullscreen ? 'pulso-fullscreen-fallback' : ''
-      }`}
-    >
-      {/* Subtle iOS 27 Ambient Backdrop */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
-        <div className="absolute -top-40 left-1/4 w-96 h-96 rounded-full bg-blue-500/[0.06] dark:bg-blue-500/[0.08] blur-3xl" />
-        <div className="absolute bottom-0 right-1/4 w-96 h-96 rounded-full bg-indigo-500/[0.06] dark:bg-indigo-500/[0.08] blur-3xl" />
-      </div>
+    <div className="pappo-app-shell h-[100dvh] w-full flex flex-col overflow-hidden bg-background text-foreground relative">
+      <LiquidGlassFilters />
 
-      {/* Desktop iOS 27 Floating Glass Navigation Rail */}
-      <nav
-        aria-label="Navegação principal"
-        className={`hidden md:flex relative z-20 flex-col items-center justify-between w-[72px] shrink-0 py-4 border border-black/[0.07] dark:border-white/[0.1] shadow-xl transition-all ${
-          isFullscreen ? 'my-0 ml-0 rounded-none border-y-0 border-l-0' : 'my-3 ml-3 rounded-[30px]'
-        } ${glassSurfaceClass}`}
+      {/* Subtle Floating Toast */}
+      {pappoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed z-[80] px-4 py-2.5 rounded-2xl floating-pill text-xs font-semibold text-foreground shadow-xl pointer-events-none flex items-center gap-2 ${
+            isMobileLayout
+              ? isKeyboardOpen
+                ? 'top-[calc(3.75rem+env(safe-area-inset-top))] left-1/2 -translate-x-1/2 max-w-[90vw]'
+                : 'bottom-[calc(5.75rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 max-w-[90vw]'
+              : 'top-5 right-5'
+          }`}
+        >
+          <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+          <span className="truncate">{pappoToast}</span>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 w-full flex overflow-hidden relative">
+      {/* Pappo® Minimalist Left Sidebar */}
+      <aside
+        aria-label="Conversas e navegação"
+        className={`${showSidebarPanel ? 'flex' : 'hidden'} shrink-0 flex-col bg-card/95 backdrop-blur-xl z-20 ${
+          isMobileLayout
+            ? 'w-full h-full'
+            : `border-r border-border ${
+                uiSettings.compactSidebar ? 'w-[276px]' : 'w-[316px] lg:w-[344px] xl:w-[368px]'
+              }`
+        }`}
       >
-        <div className="flex flex-col items-center gap-2.5">
-          <div
-            title={`Pulso · ID ${snapshot.currentUser.appId}`}
-            className="w-11 h-11 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center font-display font-bold text-lg mb-1 shadow-md shadow-blue-500/25"
+        {/* Brand Header */}
+        <div className={`px-4 pb-3 flex items-center justify-between gap-2 ${isMobileLayout ? 'pappo-mobile-safe-top' : 'pt-4'}`}>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('chat');
+              setMobileChatScreen('list');
+            }}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
           >
-            P
-          </div>
+            <div className="h-9 w-9 rounded-2xl bg-primary text-primary-foreground flex items-center justify-center shadow-sm shrink-0">
+              <MessageCircle className="w-[18px] h-[18px]" strokeWidth={2.2} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[15px] font-bold tracking-tight leading-tight flex items-center gap-1">
+                <span>Pappo</span>
+                <span className="text-[11px] font-normal text-muted-foreground">®</span>
+              </div>
+              <p className="text-[11px] text-muted-foreground truncate leading-tight">
+                {onlinePeersCount > 0 ? `${onlinePeersCount} online agora` : 'Mensagens'}
+              </p>
+            </div>
+          </button>
 
-          {/* 1. Meu Perfil (Default landing screen) */}
+          <div className="flex items-center gap-1 shrink-0 p-1 rounded-full floating-pill">
+            <button
+              type="button"
+              onClick={() => {
+                setSwitcherTab('contacts');
+                setShowRoomSwitcher(true);
+              }}
+              aria-label="Nova conversa ou grupo"
+              title="Nova conversa ou grupo"
+              className={`${isMobileLayout ? 'h-9 w-9' : 'h-8 w-8'} rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer`}
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenPappoSettings('appearance')}
+              aria-label="Configurações"
+              title="Configurações"
+              className={`${isMobileLayout ? 'h-9 w-9' : 'h-8 w-8'} rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setUiSettings((prev) => ({
+                  ...prev,
+                  theme: cyclePappoTheme(prev.theme),
+                }))
+              }
+              aria-label="Alternar tema"
+              title={`Tema: ${uiSettings.theme}`}
+              className={`${isMobileLayout ? 'h-9 w-9' : 'h-8 w-8'} rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer`}
+            >
+              {uiSettings.theme === 'light' ? (
+                <Moon className="w-4 h-4" />
+              ) : (
+                <Sun className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop Section Switcher Pills (Mobile uses the floating Bottom Nav Bar instead) */}
+        {!isMobileLayout && (
+        <div className="px-3 pb-2.5">
+          <nav
+            aria-label="Seções principais"
+            className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-secondary/70 border border-border/60"
+          >
+            {(
+              [
+                {
+                  id: 'chat',
+                  label: 'Chats',
+                  icon: MessageSquare,
+                  badge: totalUnreadCount,
+                  onClick: () => {
+                    setActiveSection('chat');
+                    setMobileChatScreen('list');
+                  },
+                },
+                {
+                  id: 'users',
+                  label: 'Pessoas',
+                  icon: Users,
+                  badge: 0,
+                  onClick: () => setActiveSection('users'),
+                },
+                {
+                  id: 'calls',
+                  label: 'Calls',
+                  icon: Phone,
+                  badge: 0,
+                  onClick: () => setActiveSection('calls'),
+                },
+                {
+                  id: 'notifications',
+                  label: 'Avisos',
+                  icon: Bell,
+                  badge: totalNotificationsBadge,
+                  onClick: () => setActiveSection('notifications'),
+                },
+              ] as const
+            ).map((item) => {
+              const IconComp = item.icon;
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={item.label}
+                  className={`relative h-8 px-1.5 rounded-xl flex items-center justify-center gap-1 text-[11px] font-semibold transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-card text-foreground shadow-sm border border-border/70'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <IconComp className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                  {item.badge > 0 && (
+                    <span className="absolute -top-1 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+        )}
+
+        {/* Search Input */}
+        <div className="px-3 pb-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={sidebarSearchRef}
+              type="text"
+              value={sidebarSearch}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              placeholder="Buscar conversas (Ctrl+K)"
+              className="w-full h-9 pl-9 pr-8 rounded-full bg-secondary/70 border border-border/70 text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 transition-all"
+            />
+            {sidebarSearch && (
+              <button
+                type="button"
+                onClick={() => setSidebarSearch('')}
+                aria-label="Limpar busca"
+                className="w-6 h-6 rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Filter Pills */}
+        <div className="px-3 pb-2.5 flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'Todas', count: 0 },
+              { id: 'unread', label: 'Não lidas', count: unreadRoomsCount },
+              { id: 'online', label: 'Online', count: 0 },
+              { id: 'pinned', label: 'Fixadas', count: 0 },
+              { id: 'groups', label: 'Grupos', count: 0 },
+              { id: 'contacts', label: 'Contatos', count: 0 },
+            ] as const
+          ).map((tab) => {
+            const active = conversationFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setConversationFilter(tab.id)}
+                className={`h-6.5 px-2.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-primary text-primary-foreground shadow-sm'
+                    : 'bg-secondary/70 text-muted-foreground hover:text-foreground hover:bg-accent'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`text-[10px] font-bold px-1 rounded-full ${
+                      active ? 'bg-primary-foreground/20' : 'bg-card text-foreground'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Conversations & Contacts List */}
+        <div className={`flex-1 overflow-y-auto px-2.5 space-y-1 custom-scroll ${isMobileLayout ? 'pb-24' : 'pb-3'}`}>
+          {conversationFilter !== 'contacts' && (
+            <>
+              {filteredConversations.length === 0 ? (
+                <div className="px-4 py-10 text-center space-y-3">
+                  <p className="text-xs text-muted-foreground">
+                    Nenhuma conversa encontrada nesta aba.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwitcherTab('create');
+                      setShowRoomSwitcher(true);
+                    }}
+                    className="h-8 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
+                  >
+                    Criar grupo
+                  </button>
+                </div>
+              ) : (
+                filteredConversations.map((grp) => {
+                  const isSelected = Boolean(currentGroup && grp.roomCode === currentGroup.roomCode);
+                  const roomMsgs = snapshot.messagesByRoom[grp.roomCode] || [];
+                  const lastMsg = roomMsgs[roomMsgs.length - 1];
+                  const unread = unreadByRoom[grp.roomCode];
+                  const isDm = grp.kind === 'dm';
+                  const isPinned = pinnedRoomCodes.includes(grp.roomCode);
+                  const isMuted = mutedRoomCodes.includes(grp.roomCode);
+                  const dmPartnerId = isDm
+                    ? grp.dmParticipantIds?.find((id) => id !== snapshot.currentUser.id)
+                    : undefined;
+                  const dmPartner = dmPartnerId ? snapshot.profiles[dmPartnerId] : undefined;
+                  const dmPref = dmPartnerId ? contactPrefs[dmPartnerId] : undefined;
+                  const displayName = dmPref?.alias || dmPartner?.name || grp.name;
+                  const dmOnline = Boolean(
+                    isDm && dmPartnerId && isUserOnlineInMesh(dmPartnerId, globalPeers, peers)
+                  );
+                  const roomTypingNames = Object.values(typingByRoom[grp.roomCode] || {}).filter(Boolean);
+                  const lastFromMe = lastMsg?.senderId === snapshot.currentUser.id;
+                  const lastRemoteRead = Boolean(
+                    lastFromMe && (lastMsg?.readBy || []).some((id) => id !== snapshot.currentUser.id)
+                  );
+                  const lastRemoteDelivered = Boolean(
+                    lastFromMe && (lastMsg?.deliveredTo || []).some((id) => id !== snapshot.currentUser.id)
+                  );
+
+                  return (
+                    <div
+                      key={grp.roomCode}
+                      className={`group/row w-full flex items-center gap-1.5 px-2 py-2 rounded-2xl transition-all ${
+                        isSelected
+                          ? 'bg-secondary border border-border/80 shadow-sm'
+                          : 'border border-transparent hover:bg-accent/55'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSnapshot((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  activeRoomCode: grp.roomCode,
+                                  unreadByRoom: clearRoomUnread(prev.unreadByRoom || {}, grp.roomCode),
+                                }
+                              : prev
+                          );
+                          setMobileChatScreen('thread');
+                          setActiveSection('chat');
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        {uiSettings.showSidebarAvatars && (
+                          <div className="relative shrink-0">
+                            <Avatar
+                              src={dmPartner?.avatarUrl || grp.avatarUrl}
+                              name={displayName}
+                              size="md"
+                              frameStyle={dmPartner?.avatarFrame}
+                            />
+                            {dmOnline && (
+                              <span
+                                title="Online agora"
+                                className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-card"
+                              />
+                            )}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="text-[13.5px] font-semibold truncate flex items-center gap-1 text-foreground">
+                              {isDm && <Lock className="w-3 h-3 shrink-0 text-muted-foreground" />}
+                              <span className="truncate">
+                                {grp.themeEmoji ? `${grp.themeEmoji} ` : ''}
+                                {displayName}
+                              </span>
+                              {dmPartner && <VerifiedBadge profile={dmPartner} size="xs" />}
+                            </p>
+                            <span
+                              className={`text-[10.5px] shrink-0 tabular-nums ${
+                                unread && unread.count > 0
+                                  ? 'text-foreground font-bold'
+                                  : 'text-muted-foreground'
+                              }`}
+                            >
+                              {lastMsg ? formatSidebarTime(lastMsg.timestamp) : isDm ? '1:1' : grp.roomCode.slice(0, 6)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1.5 mt-0.5">
+                            {uiSettings.showTypingInSidebar && roomTypingNames.length > 0 ? (
+                              <p className="text-[12px] truncate font-medium text-emerald-500">
+                                {roomTypingNames.length === 1
+                                  ? 'digitando...'
+                                  : `${roomTypingNames[0]} digitando...`}
+                              </p>
+                            ) : unread && unread.count > 0 ? (
+                              <p
+                                className={`text-[12px] truncate font-medium text-foreground ${
+                                  uiSettings.blurPreviews ? 'blur-[4px] hover:blur-none transition-all' : ''
+                                }`}
+                              >
+                                {unread.lastSenderName}: {unread.count} nova{unread.count > 1 ? 's' : ''}
+                              </p>
+                            ) : (
+                              <p
+                                className={`text-[12px] truncate text-muted-foreground flex items-center gap-1 ${
+                                  uiSettings.blurPreviews ? 'blur-[4px] hover:blur-none transition-all' : ''
+                                }`}
+                              >
+                                {lastFromMe &&
+                                  (lastRemoteRead ? (
+                                    <CheckCheck className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+                                  ) : lastRemoteDelivered ? (
+                                    <CheckCheck className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+                                  ) : (
+                                    <Check className="w-3 h-3 shrink-0 text-muted-foreground" />
+                                  ))}
+                                <span className="truncate">
+                                  {lastMsg ? formatAttachmentPreviewLabel(lastMsg) : 'Sem mensagens ainda'}
+                                </span>
+                              </p>
+                            )}
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isMuted && <BellOff className="w-3 h-3 text-muted-foreground" />}
+                              {unread && unread.count > 0 && (
+                                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center tabular-nums">
+                                  {unread.count > 99 ? '99+' : unread.count}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePinnedRoom(grp.roomCode)}
+                        aria-label={isPinned ? 'Desafixar conversa' : 'Fixar conversa'}
+                        title={isPinned ? 'Desafixar' : 'Fixar'}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-opacity ${
+                          isPinned
+                            ? 'text-foreground opacity-100'
+                            : 'text-muted-foreground hover:text-foreground opacity-0 group-hover/row:opacity-100 focus:opacity-100'
+                        }`}
+                      >
+                        <Pin className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </>
+          )}
+
+          {/* Contacts quick section */}
+          <div
+            className={
+              conversationFilter === 'contacts'
+                ? 'space-y-1'
+                : 'pt-3 mt-3 border-t border-border/70 space-y-1'
+            }
+          >
+            <div className="px-2 pb-1 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Contatos ({otherUsers.length})
+              </span>
+              {conversationFilter !== 'contacts' && (
+                <button
+                  type="button"
+                  onClick={() => setContactsCollapsed((c) => !c)}
+                  aria-expanded={!contactsCollapsed}
+                  className="text-[11px] font-semibold text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  <span>{contactsCollapsed ? 'Mostrar' : 'Ocultar'}</span>
+                  {contactsCollapsed ? (
+                    <ChevronRight className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {(conversationFilter === 'contacts' || !contactsCollapsed) &&
+              (otherUsers.length === 0 ? (
+                <p className="px-2 py-2 text-[11px] text-muted-foreground">
+                  Nenhum contato salvo ainda. Use a aba Pessoas para encontrar usuários.
+                </p>
+              ) : (
+                otherUsers
+                  .filter((prof) => {
+                    const q = sidebarSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      prof.name.toLowerCase().includes(q) ||
+                      prof.handle.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((prof) => {
+                    const pref = contactPrefs[prof.id];
+                    const displayName = pref?.alias || prof.name;
+                    const blocked = isUserBlocked(prof.id, blockedUserIds);
+                    const confirmingRemove = confirmRemoveContactId === prof.id;
+                    const online = isUserOnlineInMesh(prof.id, globalPeers, peers);
+                    return (
+                      <div
+                        key={prof.id}
+                        className="flex items-center gap-1.5 px-2 py-1.5 rounded-2xl hover:bg-accent/55 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openOrCreatePrivateChat(prof.id)}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          <div className="relative shrink-0">
+                            <Avatar
+                              src={prof.avatarUrl}
+                              name={displayName}
+                              size="sm"
+                              frameStyle={prof.avatarFrame}
+                            />
+                            {online && (
+                              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-card" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-medium truncate flex items-center gap-1 text-foreground">
+                              <span className={blocked ? 'line-through opacity-50 truncate' : 'truncate'}>
+                                {displayName}
+                              </span>
+                              <VerifiedBadge profile={prof} size="xs" />
+                            </p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              @{prof.handle}
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewedProfileId(prof.id);
+                            setActiveSection('profile');
+                          }}
+                          aria-label={`Ver perfil de ${displayName}`}
+                          title="Ver perfil"
+                          className="w-7 h-7 rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                        >
+                          <User className="w-3.5 h-3.5" />
+                        </button>
+                        {confirmingRemove ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveContact(prof.id)}
+                            aria-label={`Confirmar remoção de ${displayName}`}
+                            className="w-7 h-7 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveContactId(prof.id)}
+                            aria-label={`Excluir contato ${displayName}`}
+                            className="w-7 h-7 rounded-full hover:bg-rose-500/15 flex items-center justify-center text-muted-foreground hover:text-rose-500 shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+              ))}
+          </div>
+        </div>
+
+        {/* Sidebar Footer: Profile Pill & Mark Read (Desktop only — mobile has bottom nav) */}
+        {!isMobileLayout && (
+        <div className="px-3 py-2.5 border-t border-border/80 flex items-center justify-between gap-2 bg-card/80">
           <button
             type="button"
             onClick={() => {
               setViewedProfileId(snapshot.currentUser.id);
               setActiveSection('profile');
             }}
-            aria-label="Meu Perfil"
-            title="Meu Perfil"
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-              activeSection === 'profile' && viewedProfileId === snapshot.currentUser.id
-                ? 'bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-md shadow-blue-500/30'
-                : 'text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-            }`}
+            title="Abrir meu perfil"
+            className="flex items-center gap-2.5 min-w-0 flex-1 p-1.5 rounded-2xl hover:bg-accent/60 transition-colors cursor-pointer text-left"
           >
-            <User className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-
-          {/* 2. Mensagens (Grupos & Privadas) */}
-          <button
-            type="button"
-            onClick={() => setActiveSection('chat')}
-            aria-label="Mensagens"
-            title="Mensagens"
-            className={`relative w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-              activeSection === 'chat'
-                ? 'bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-md shadow-blue-500/30'
-                : 'text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            <MessageSquare className="w-5 h-5" strokeWidth={1.75} />
-            {totalUnreadCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900">
-                {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
-              </span>
-            )}
-          </button>
-
-          {/* 3. Feed Social & Stories */}
-          <button
-            type="button"
-            onClick={() => setActiveSection('feed')}
-            aria-label="Feed Social e Stories"
-            title="Feed Social & Stories"
-            className={`relative w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-              activeSection === 'feed'
-                ? 'bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-md shadow-blue-500/30'
-                : 'text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            <Compass className="w-5 h-5" strokeWidth={1.75} />
-            {pendingFollowCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-zinc-900" />
-            )}
-          </button>
-
-          {/* 4. Buscar Pessoas */}
-          <button
-            type="button"
-            onClick={() => setShowUserSearch(true)}
-            aria-label="Buscar pessoas"
-            title="Buscar pessoas e perfis"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            <Search className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        <div className="flex flex-col items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            aria-label={isFullscreen ? 'Sair da tela cheia' : 'Usar em tela cheia'}
-            title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-              isFullscreen
-                ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
-                : 'text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-5 h-5" strokeWidth={1.75} />
-            ) : (
-              <Maximize2 className="w-5 h-5" strokeWidth={1.75} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              setSnapshot({
-                ...snapshot,
-                settings: {
-                  ...snapshot.settings,
-                  theme: snapshot.settings.theme === 'dark' ? 'light' : 'dark',
-                },
-              })
-            }
-            aria-label="Alternar tema escuro ou claro"
-            title="Alternar Tema"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            {snapshot.settings.theme === 'dark' ? (
-              <Sun className="w-5 h-5" strokeWidth={1.75} />
-            ) : (
-              <Moon className="w-5 h-5" strokeWidth={1.75} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (currentGroup) {
-                setShowGroupAdmin(true);
-              } else {
-                setSwitcherTab('create');
-                setShowRoomSwitcher(true);
-              }
-            }}
-            aria-label="Servidor e Grupo"
-            title="Servidor do Dispositivo e Grupo"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            <Server className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsInitialTab('profile');
-              setShowSettings(true);
-            }}
-            aria-label="Configurações do Sistema"
-            title="Configurações e Contas"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            <Settings className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-        </div>
-      </nav>
-
-      {/* Desktop Floating Glass Conversations & Contacts Sidebar */}
-      <aside
-        className={`hidden lg:flex relative z-10 flex-col w-72 shrink-0 border border-black/[0.07] dark:border-white/[0.1] shadow-xl overflow-hidden transition-all ${
-          isFullscreen
-            ? 'my-0 ml-0 rounded-none border-y-0 border-l-0'
-            : 'my-3 ml-2.5 rounded-[30px]'
-        } ${glassSurfaceClass}`}
-      >
-        <div className="p-4 pb-3 border-b border-black/[0.05] dark:border-white/[0.08] space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="font-display text-base font-bold leading-tight">Conversas</h2>
-              <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
-                {snapshot.currentUser.appId} · {vaultProfilesList.length}/{MAX_ACCOUNTS_PER_DEVICE} contas
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowUserSearch(true)}
-                aria-label="Buscar pessoas"
-                title="Buscar pessoas"
-                className="w-9 h-9 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.09] dark:hover:bg-white/[0.14] flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <Search className="w-4 h-4" strokeWidth={1.9} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSwitcherTab('contacts');
-                  setShowRoomSwitcher(true);
-                }}
-                aria-label="Nova conversa privada ou grupo"
-                title="Nova conversa ou grupo"
-                className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25 flex items-center justify-center cursor-pointer transition-transform active:scale-95"
-              >
-                <Plus className="w-4 h-4" strokeWidth={2} />
-              </button>
-            </div>
-          </div>
-
-          {/* Segmented iOS 27 Filter */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06]">
-            {([
-              { id: 'all', label: 'Todas' },
-              { id: 'group', label: 'Grupos' },
-              { id: 'dm', label: 'Privadas' },
-            ] as const).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setConversationFilter(tab.id)}
-                className={`py-1.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
-                  conversationFilter === tab.id
-                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+            <div className="relative shrink-0">
+              <Avatar
+                src={snapshot.currentUser.avatarUrl}
+                name={snapshot.currentUser.name}
+                size="sm"
+                frameStyle={snapshot.currentUser.avatarFrame}
+              />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-card ${
+                  snapshot.currentUser.status === 'away'
+                    ? 'bg-amber-400'
+                    : snapshot.currentUser.status === 'busy'
+                    ? 'bg-rose-500'
+                    : snapshot.currentUser.status === 'offline'
+                    ? 'bg-slate-400'
+                    : 'bg-emerald-500'
                 }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="p-3 space-y-1.5 overflow-y-auto flex-1 scrollbar-thin">
-          {filteredConversations.length === 0 ? (
-            <div className="px-3 py-5 text-center rounded-2xl bg-black/[0.03] dark:bg-white/[0.03] border border-dashed border-black/[0.08] dark:border-white/[0.08] space-y-2">
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Nenhuma conversa nesta lista.
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12.5px] font-semibold truncate text-foreground">
+                {snapshot.currentUser.name}
               </p>
+              <p className="text-[11px] text-muted-foreground truncate">
+                @{snapshot.currentUser.handle}
+              </p>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {totalUnreadCount > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setSwitcherTab('create');
-                  setShowRoomSwitcher(true);
-                }}
-                className="px-3 py-1.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                onClick={handleMarkAllRoomsRead}
+                title="Marcar todas como lidas"
+                aria-label="Marcar todas como lidas"
+                className="h-8 w-8 rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                Criar grupo
+                <CheckCheck className="w-4 h-4" />
               </button>
-            </div>
-          ) : (
-            filteredConversations.map((grp) => {
-              const isSelected =
-                Boolean(currentGroup && grp.roomCode === currentGroup.roomCode) &&
-                activeSection === 'chat';
-              const roomMsgs = snapshot.messagesByRoom[grp.roomCode] || [];
-              const lastMsg = roomMsgs[roomMsgs.length - 1];
-              const unread = unreadByRoom[grp.roomCode];
-              const isDm = grp.kind === 'dm';
-              const dmPartnerId = isDm
-                ? grp.dmParticipantIds?.find((id) => id !== snapshot.currentUser.id)
-                : undefined;
-              const dmPartner = dmPartnerId ? snapshot.profiles[dmPartnerId] : undefined;
-              const dmPref = dmPartnerId ? contactPrefs[dmPartnerId] : undefined;
-              const displayName = dmPref?.alias || dmPartner?.name || grp.name;
-
-              return (
-                <button
-                  key={grp.roomCode}
-                  type="button"
-                  onClick={() => {
-                    setSnapshot((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            activeRoomCode: grp.roomCode,
-                            unreadByRoom: clearRoomUnread(prev.unreadByRoom || {}, grp.roomCode),
-                          }
-                        : prev
-                    );
-                    setActiveSection('chat');
-                  }}
-                  className={`w-full flex items-center gap-3 p-2.5 rounded-2xl text-left transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-600/20'
-                      : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Avatar src={dmPartner?.avatarUrl || grp.avatarUrl} name={displayName} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 min-w-0">
-                        {isDm && (
-                          <Lock
-                            className={`w-3 h-3 shrink-0 ${
-                              isSelected ? 'text-white/90' : 'text-indigo-500'
-                            }`}
-                          />
-                        )}
-                        <p className="text-sm font-semibold truncate">{displayName}</p>
-                      </div>
-                      {unread && unread.count > 0 ? (
-                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shrink-0">
-                          {unread.count}
-                        </span>
-                      ) : (
-                        <span
-                          className={`font-mono text-[10px] shrink-0 ${
-                            isSelected ? 'text-white/80' : 'text-zinc-400'
-                          }`}
-                        >
-                          {isDm ? '1-a-1' : grp.roomCode.slice(0, 8)}
-                        </span>
-                      )}
-                    </div>
-                    {unread && unread.count > 0 ? (
-                      <p
-                        className={`text-xs truncate flex items-center gap-1 font-medium ${
-                          isSelected ? 'text-white' : 'text-blue-600 dark:text-blue-400'
-                        }`}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: unread.lastSenderColor || '#3b82f6' }}
-                        />
-                        <span className="truncate">
-                          {unread.lastSenderName}: {unread.count} nova{unread.count > 1 ? 's' : ''}
-                        </span>
-                      </p>
-                    ) : (
-                      <p
-                        className={`text-xs truncate ${
-                          isSelected ? 'text-white/85' : 'text-zinc-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {lastMsg ? lastMsg.text || 'Anexo enviado' : 'Sem mensagens ainda'}
-                      </p>
-                    )}
-                  </div>
-                </button>
-              );
-            })
-          )}
-
-          {/* Saved Contacts Quick-Chat Section */}
-          <div className="pt-4 mt-4 border-t border-black/[0.05] dark:border-white/[0.08]">
-            <p className="px-2 pb-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" />
-                <span>Contatos ({otherUsers.length})</span>
-              </span>
-              <span className="text-[10px] font-normal">Toque p/ conversar</span>
-            </p>
-            {otherUsers.length === 0 ? (
-              <p className="px-2 py-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                Nenhuma outra pessoa salva ainda. Use Buscar ou compartilhe o código do grupo.
-              </p>
-            ) : (
-              <div className="space-y-1">
-                {otherUsers.map((prof) => {
-                  const onlinePeer = peers.find((p) => p.userId === prof.id);
-                  const activeThought = isThoughtActive(prof.thoughtBubble)
-                    ? prof.thoughtBubble
-                    : null;
-                  const pref = contactPrefs[prof.id];
-                  const displayName = pref?.alias || prof.name;
-                  const dotColor = pref?.customColor || prof.accentColor || '#3b82f6';
-                  const blocked = isUserBlocked(prof.id, blockedUserIds);
-                  const confirmingRemove = confirmRemoveContactId === prof.id;
-
-                  return (
-                    <div
-                      key={prof.id}
-                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-2xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => openOrCreatePrivateChat(prof.id)}
-                        className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
-                      >
-                        <Avatar
-                          src={prof.avatarUrl}
-                          name={displayName}
-                          size="sm"
-                          isHost={Boolean(onlinePeer?.isHost)}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold truncate flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: dotColor }}
-                            />
-                            <span className={blocked ? 'line-through opacity-50' : ''}>
-                              {displayName}
-                            </span>
-                          </p>
-                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                            {activeThought
-                              ? `${activeThought.emoji || '💭'} ${activeThought.text}`
-                              : `@${prof.handle} · ${prof.appId}`}
-                          </p>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewedProfileId(prof.id);
-                          setActiveSection('profile');
-                        }}
-                        aria-label={`Ver perfil de ${displayName}`}
-                        title="Ver perfil"
-                        className="w-7 h-7 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.1] flex items-center justify-center text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer"
-                      >
-                        <User className="w-3.5 h-3.5" />
-                      </button>
-                      {confirmingRemove ? (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveContact(prof.id)}
-                          aria-label={`Confirmar remoção de ${displayName}`}
-                          title="Confirmar exclusão"
-                          className="w-7 h-7 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRemoveContactId(prof.id)}
-                          aria-label={`Excluir contato ${displayName}`}
-                          title="Excluir contato"
-                          className="w-7 h-7 rounded-full hover:bg-rose-500/15 flex items-center justify-center text-zinc-400 hover:text-rose-500 shrink-0 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
             )}
+            <PWAInstallButton compact />
           </div>
         </div>
+        )}
       </aside>
 
-      {/* Main Content Area */}
-      <main className="relative z-10 flex-1 min-w-0 min-h-0 flex flex-col pb-[76px] md:pb-0">
+      {/* Main Content Workspace */}
+      <main
+        className={`relative flex-1 min-w-0 min-h-0 flex-col bg-background ${
+          showMainPanel ? 'flex' : 'hidden'
+        }`}
+      >
+        {/* Mobile Top Bar for non-chat tabs (Pessoas, Chamadas, Avisos, Perfil) */}
+        {isMobileLayout && activeSection !== 'chat' && (
+          <header className="shrink-0 px-3.5 pb-2.5 pappo-mobile-safe-top flex items-center justify-between gap-2 border-b border-border/70 bg-card/90 backdrop-blur-xl z-10">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                <MessageCircle className="w-4 h-4" />
+              </div>
+              <h1 className="text-[15px] font-bold tracking-tight text-foreground truncate">
+                {activeSection === 'users'
+                  ? 'Buscar Pessoas'
+                  : activeSection === 'calls'
+                  ? 'Chamadas'
+                  : activeSection === 'notifications'
+                  ? 'Avisos'
+                  : viewedProfileId && viewedProfileId !== snapshot.currentUser.id
+                  ? 'Perfil'
+                  : 'Meu Perfil'}
+              </h1>
+            </div>
+            <div className="flex items-center gap-1 shrink-0 p-1 rounded-full floating-pill">
+              <button
+                type="button"
+                onClick={() => handleOpenPappoSettings('appearance')}
+                aria-label="Configurações"
+                className="h-8 w-8 rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setUiSettings((prev) => ({
+                    ...prev,
+                    theme: cyclePappoTheme(prev.theme),
+                  }))
+                }
+                aria-label="Alternar tema"
+                className="h-8 w-8 rounded-full hover:bg-accent flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                {uiSettings.theme === 'light' ? (
+                  <Moon className="w-4 h-4" />
+                ) : (
+                  <Sun className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          </header>
+        )}
+
         {activeSection === 'profile' && (
-          <ProfileView
-            profile={activeProfile}
-            currentUser={snapshot.currentUser}
-            profiles={snapshot.profiles}
-            posts={profileViewPosts}
-            stories={snapshot.stories}
-            highlights={snapshot.highlights}
-            followRelations={snapshot.followRelations}
-            isBlocked={isUserBlocked(activeProfile.id, blockedUserIds)}
-            isFullscreen={isFullscreen}
-            likedPostIds={snapshot.likedPostIds || []}
-            isLoadingProfilePosts={loadingProfilePosts}
-            onToggleFullscreen={handleToggleFullscreen}
-            onRequestFollow={(targetUserId) => {
-              const rel: FollowRelation = {
-                fromUserId: snapshot.currentUser.id,
-                toUserId: targetUserId,
-                status: 'pending',
-                timestamp: Date.now(),
-              };
-              const ev: MeshEventPayload = { kind: 'social:follow-request', relation: rel };
-              applyMeshEvent(ev);
-              meshRef.current?.sendMeshEvent(ev);
-            }}
-            onRespondFollow={(fromUserId, accept) => {
-              const ev: MeshEventPayload = {
-                kind: 'social:follow-respond',
-                fromUserId,
-                toUserId: snapshot.currentUser.id,
-                status: accept ? 'accepted' : 'rejected',
-              };
-              applyMeshEvent(ev);
-              meshRef.current?.sendMeshEvent(ev);
-            }}
-            onOpenSettings={() => {
-              setSettingsInitialTab('profile');
-              setShowSettings(true);
-            }}
-            onOpenSearch={() => setShowUserSearch(true)}
-            onUpdateAvatar={handleUpdateAvatar}
-            onToggleLikePost={handleToggleLikePost}
-            onToggleRepost={handleToggleRepost}
-            onEditPost={handleEditPost}
-            onDeletePost={handleDeletePost}
-            onDeleteStory={handleDeleteStory}
-            onUpdateThoughtBubble={handleUpdateThoughtBubble}
-            onStartPrivateChat={openOrCreatePrivateChat}
-            onToggleBlockUser={handleToggleBlockUser}
-            onOpenProfile={(userId) => {
-              setViewedProfileId(userId);
-              setActiveSection('profile');
-            }}
-          />
+          <div className={`flex-1 overflow-y-auto custom-scroll ${isMobileLayout ? 'pb-24' : ''}`}>
+            <ProfileView
+              profile={activeProfile}
+              currentUser={snapshot.currentUser}
+              profiles={snapshot.profiles}
+              posts={profileViewPosts}
+              stories={snapshot.stories}
+              highlights={snapshot.highlights}
+              followRelations={snapshot.followRelations}
+              isBlocked={isUserBlocked(activeProfile.id, blockedUserIds)}
+              likedPostIds={snapshot.likedPostIds || []}
+              isLoadingProfilePosts={loadingProfilePosts}
+              mutedNotificationUserIds={mutedNotificationUserIds}
+              onToggleNotifyUser={handleToggleNotifyUser}
+              onRemoveFollower={handleRemoveFollower}
+              onRequestFollow={handleFollowRequest}
+              onRespondFollow={(fromUserId, accept) =>
+                handleRespondFollow(fromUserId, accept ? 'accepted' : 'rejected')
+              }
+              onOpenSettings={() => setShowPappoProfileModal(true)}
+              onOpenSearch={() => setActiveSection('users')}
+              onUpdateAvatar={handleUpdateAvatar}
+              onUpdateProfile={handleUpdateProfile}
+              onCreateHighlight={handleCreateHighlight}
+              onOpenViewer={() => {}}
+              onOpenComposer={() => {}}
+              onVotePoll={handleVotePostPoll}
+              onToggleSavePost={handleToggleSavePost}
+              onAddComment={handleAddComment}
+              onToggleLikePost={handleToggleLikePost}
+              onToggleRepost={handleToggleRepost}
+              onEditPost={handleEditPost}
+              onDeletePost={handleDeletePost}
+              onDeleteStory={handleDeleteStory}
+              onMarkStoryViewed={handleMarkStoryViewed}
+              onPinStoryToHighlight={handlePinStoryToHighlight}
+              onReplyToStory={handleReplyToStory}
+              onUpdateThoughtBubble={handleUpdateThoughtBubble}
+              onStartPrivateChat={openOrCreatePrivateChat}
+              onToggleBlockUser={handleToggleBlockUser}
+              onOpenProfile={(userId) => {
+                setViewedProfileId(userId);
+                setActiveSection('profile');
+              }}
+            />
+          </div>
         )}
 
         {activeSection === 'chat' && currentGroup && (
-          <ChatView
-            group={currentGroup}
-            currentUser={snapshot.currentUser}
-            profiles={snapshot.profiles}
-            messages={roomMessages}
-            peers={peers}
-            typingUsers={typingUsers}
-            quickReplies={snapshot.settings.quickReplies}
-            stickers={snapshot.stickers || []}
-            unreadTotalCount={totalUnreadCount}
-            unreadByRoom={unreadByRoom}
-            isFullscreen={isFullscreen}
-            compactMessages={snapshot.settings.compactMessages}
-            autoRevealInvisibleInk={snapshot.settings.autoRevealInvisibleInk}
-            isCurrentUserAdmin={isCurrentUserAdmin}
-            blockedUserIds={blockedUserIds}
-            removedContactIds={removedContactIds}
-            mutedRoomCodes={mutedRoomCodes}
-            contactPrefs={contactPrefs}
-            canDeleteRoom={canDeleteRoom}
-            onSendMessage={handleSendMessage}
-            onCreateSticker={handleCreateSticker}
-            onOpenStickerSettings={() => {
-              setSettingsInitialTab('stickers');
-              setShowSettings(true);
-            }}
-            onToggleFullscreen={handleToggleFullscreen}
-            onEditMessage={handleEditMessage}
-            onDeleteMessage={handleDeleteMessage}
-            onToggleReaction={handleToggleReaction}
-            onTogglePin={handleTogglePin}
-            onVotePoll={handleVotePoll}
-            onTypingChange={(typing) => {
-              if (snapshot.settings.showTypingStatus) {
-                meshRef.current?.sendTyping(typing);
+          <div
+            className={`${
+              !isMobileLayout || mobileChatScreen === 'thread' ? 'flex' : 'hidden'
+            } flex-1 min-w-0 min-h-0 flex-col`}
+          >
+            <ChatView
+              group={currentGroup}
+              allGroups={Object.values(snapshot.groups)}
+              messagesByRoom={snapshot.messagesByRoom}
+              pinnedRoomCodes={pinnedRoomCodes}
+              globalPeers={globalPeers}
+              globalHostPeerId={globalHostPeerId}
+              latencyMs={latencyMs}
+              currentUser={snapshot.currentUser}
+              profiles={snapshot.profiles}
+              messages={roomMessages}
+              peers={peers}
+              typingUsers={typingUsers}
+              quickReplies={snapshot.settings.quickReplies}
+              stickers={snapshot.stickers || []}
+              unreadTotalCount={totalUnreadCount}
+              unreadByRoom={unreadByRoom}
+              compactMessages={uiSettings.density === 'compact'}
+              autoRevealInvisibleInk={snapshot.settings.autoRevealInvisibleInk}
+              isCurrentUserAdmin={isCurrentUserAdmin}
+              blockedUserIds={blockedUserIds}
+              removedContactIds={removedContactIds}
+              mutedRoomCodes={mutedRoomCodes}
+              contactPrefs={contactPrefs}
+              canDeleteRoom={canDeleteRoom}
+              uiSettings={uiSettings}
+              effectiveLayoutMode={effectiveLayoutMode}
+              isKeyboardOpen={isKeyboardOpen}
+              wallpapers={pappoWallpapers}
+              bubbleStyles={pappoBubbleStyles}
+              onUpdateWallpaper={(roomCode, wp) =>
+                setPappoWallpapers((prev) => ({ ...prev, [roomCode]: wp }))
               }
-            }}
-            onStartCall={handleStartCall}
-            onOpenGroupAdmin={() => setShowGroupAdmin(true)}
-            onOpenConversationsModal={() => {
-              setSwitcherTab('contacts');
-              setShowRoomSwitcher(true);
-            }}
-            onStartPrivateChat={openOrCreatePrivateChat}
-            onClearConversation={handleClearConversation}
-            onDeleteConversation={handleDeleteConversation}
-            onLeaveGroup={handleLeaveGroup}
-            onRemoveContact={handleRemoveContact}
-            onToggleMuteRoom={handleToggleMuteRoom}
-            onToggleBlockUser={handleToggleBlockUser}
-            onUpdateContactPref={handleUpdateContactPref}
-            onOpenProfile={(userId) => {
-              setViewedProfileId(userId);
-              setActiveSection('profile');
-            }}
-          />
+              onUpdateBubbleStyle={(roomCode, bs) =>
+                setPappoBubbleStyles((prev) => ({ ...prev, [roomCode]: bs }))
+              }
+              onApplyVisualToAll={(wp, bs) => {
+                const nextWp: Record<string, PappoWallpaperConfig> = {};
+                const nextBs: Record<string, PappoBubbleStyleConfig> = {};
+                for (const code of Object.keys(snapshot.groups)) {
+                  nextWp[code] = wp;
+                  nextBs[code] = bs;
+                }
+                setPappoWallpapers(nextWp);
+                setPappoBubbleStyles(nextBs);
+                notifyPappo('Visual aplicado a todas as conversas.');
+              }}
+              onResetRoomVisual={(roomCode) => {
+                setPappoWallpapers((prev) => {
+                  const n = { ...prev };
+                  delete n[roomCode];
+                  return n;
+                });
+                setPappoBubbleStyles((prev) => {
+                  const n = { ...prev };
+                  delete n[roomCode];
+                  return n;
+                });
+                notifyPappo('Visual da conversa restaurado.');
+              }}
+              onOpenTools={(toolTab) => handleOpenPappoSettings('tools', toolTab || 'snippets')}
+              onDraftChange={setDraftText}
+              externalInsertText={externalInsertText}
+              onNotify={notifyPappo}
+              onExitConversation={handleExitActiveRoom}
+              onSelectRoom={(roomCode) => {
+                setSnapshot((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        activeRoomCode: roomCode,
+                        unreadByRoom: clearRoomUnread(prev.unreadByRoom || {}, roomCode),
+                      }
+                    : prev
+                );
+                setMobileChatScreen('thread');
+              }}
+              onTogglePinRoom={handleTogglePinnedRoom}
+              onUpdateGroup={handleUpdateGroup}
+              onSendMessage={handleSendMessage}
+              onGameAction={handleChatGameAction}
+              onToggleChecklistItem={handleToggleChecklistItem}
+              onEventRsvp={handleEventRsvp}
+              onMoodVote={handleMoodVote}
+              onMarkOnceOpened={handleMarkOnceOpened}
+              onToggleStarMessage={handleToggleStarMessage}
+              onForwardMessage={handleForwardMessage}
+              onCreateSticker={handleCreateSticker}
+              onOpenStickerSettings={() => handleOpenPappoSettings('messaging')}
+              onEditMessage={handleEditMessage}
+              onUpdateCodeBlock={handleUpdateCodeBlock}
+              onDeleteMessage={handleDeleteMessage}
+              onToggleReaction={handleToggleReaction}
+              onTogglePin={handleTogglePin}
+              onVotePoll={handleVotePoll}
+              onTypingChange={(typing) => {
+                if (uiSettings.typingIndicators) {
+                  meshRef.current?.sendTyping(typing, currentGroup.roomCode);
+                }
+              }}
+              onStartCall={handleStartCall}
+              onOpenGroupAdmin={(initialTab?: GroupStudioTab) => {
+                setGroupAdminInitialTab(initialTab || 'overview');
+                setShowGroupAdmin(true);
+              }}
+              onOpenConversationsModal={() => {
+                setSwitcherTab('contacts');
+                setShowRoomSwitcher(true);
+              }}
+              onStartPrivateChat={openOrCreatePrivateChat}
+              onClearConversation={handleClearConversation}
+              onDeleteConversation={handleDeleteConversation}
+              onLeaveGroup={handleLeaveGroup}
+              onRemoveContact={handleRemoveContact}
+              onToggleMuteRoom={handleToggleMuteRoom}
+              onToggleBlockUser={handleToggleBlockUser}
+              onUpdateContactPref={handleUpdateContactPref}
+              onOpenProfile={(userId) => {
+                setViewedProfileId(userId);
+                setActiveSection('profile');
+              }}
+            />
+          </div>
         )}
 
-        {activeSection === 'chat' && !currentGroup && (
-          <div className="flex-1 flex items-center justify-center p-6">
-            <div className="max-w-md w-full rounded-[32px] bg-white/85 dark:bg-zinc-900/75 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.1] shadow-xl p-7 text-center space-y-4">
-              <div className="w-14 h-14 mx-auto rounded-full bg-blue-600/12 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                <MessageSquare className="w-7 h-7" />
+        {activeSection === 'chat' && !currentGroup && !isMobileLayout && (
+          <div className="flex flex-1 items-center justify-center p-8 chat-pattern-dots">
+            <div className="max-w-md w-full rounded-3xl floating-pill p-8 text-center space-y-5 shadow-lg">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-primary text-primary-foreground flex items-center justify-center shadow-sm">
+                <MessageCircle className="w-7 h-7" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="font-display text-lg font-bold">Nenhuma conversa ativa</h2>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Crie um novo grupo para hospedar em seu dispositivo, entre com um código ou inicie uma conversa privada com alguém.
+                <h2 className="text-2xl font-bold tracking-tight text-foreground">
+                  Bem-vindo ao Pappo<span className="text-muted-foreground font-normal">®</span>
+                </h2>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Conversas privadas e grupos em tempo real, chamadas de voz e vídeo, arquivos e ferramentas em um espaço limpo.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -2489,7 +5972,7 @@ export default function App() {
                     setSwitcherTab('create');
                     setShowRoomSwitcher(true);
                   }}
-                  className="px-4 py-2.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  className="h-9 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
                 >
                   Criar grupo
                 </button>
@@ -2499,313 +5982,338 @@ export default function App() {
                     setSwitcherTab('join');
                     setShowRoomSwitcher(true);
                   }}
-                  className="px-4 py-2.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  className="h-9 px-4 rounded-full bg-secondary text-foreground border border-border text-xs font-semibold cursor-pointer hover:bg-accent"
                 >
                   Entrar por código
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowUserSearch(true)}
-                  className="px-4 py-2.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  onClick={() => setActiveSection('users')}
+                  className="h-9 px-4 rounded-full bg-secondary text-foreground border border-border text-xs font-semibold cursor-pointer hover:bg-accent"
                 >
                   Buscar pessoas
                 </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/70">
+                <div className="rounded-2xl bg-secondary/50 py-2.5 px-2">
+                  <p className="text-base font-bold tabular-nums leading-none">
+                    {Object.values(snapshot.groups).filter((g) => g.kind === 'group').length}
+                  </p>
+                  <p className="text-[10.5px] text-muted-foreground mt-1">Grupos</p>
+                </div>
+                <div className="rounded-2xl bg-secondary/50 py-2.5 px-2">
+                  <p className="text-base font-bold tabular-nums leading-none">
+                    {otherUsers.length}
+                  </p>
+                  <p className="text-[10.5px] text-muted-foreground mt-1">Contatos</p>
+                </div>
+                <div className="rounded-2xl bg-secondary/50 py-2.5 px-2">
+                  <p className="text-base font-bold tabular-nums text-emerald-500 leading-none">
+                    {onlinePeersCount}
+                  </p>
+                  <p className="text-[10.5px] text-muted-foreground mt-1">Online</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[10.5px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <kbd className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[10px] text-foreground">
+                    Ctrl+K
+                  </kbd>
+                  <span>Buscar</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <kbd className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[10px] text-foreground">
+                    Alt+1–4
+                  </kbd>
+                  <span>Abas</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <kbd className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[10px] text-foreground">
+                    Esc
+                  </kbd>
+                  <span>Fechar</span>
+                </span>
               </div>
             </div>
           </div>
         )}
 
-        {activeSection === 'feed' && (
-          <SocialFeedView
-            currentUser={snapshot.currentUser}
-            profiles={snapshot.profiles}
-            posts={snapshot.posts}
-            stories={snapshot.stories}
-            highlights={snapshot.highlights}
-            followRelations={snapshot.followRelations}
-            blockedUserIds={blockedUserIds}
-            isFullscreen={isFullscreen}
-            onToggleFullscreen={handleToggleFullscreen}
-            onCreatePost={(draft) => {
-              const post: SocialPost = {
-                ...draft,
-                id: `post-${Date.now()}`,
-                timestamp: Date.now(),
-                likedBy: [],
-                savedBy: [],
-                repostedBy: [],
-                comments: [],
-              };
-              applyMeshEvent({ kind: 'social:post', post });
-              meshRef.current?.sendMeshEvent({ kind: 'social:post', post });
-              fetch('/api/posts', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
-                },
-                body: JSON.stringify({ post }),
-              }).catch(() => {});
-            }}
-            onEditPost={handleEditPost}
-            onDeletePost={handleDeletePost}
-            onCreateStory={(draft) => {
-              const now = Date.now();
-              const durationMs = draft.durationMs || 1000 * 60 * 60 * 24;
-              const { durationMs: _ignored, ...rest } = draft;
-              const story: StoryItem = {
-                ...rest,
-                id: `story-${now}`,
-                timestamp: now,
-                expiresAt: now + durationMs,
-                viewedBy: [],
-              };
-              applyMeshEvent({ kind: 'social:story', story });
-              meshRef.current?.sendMeshEvent({ kind: 'social:story', story });
-              fetch('/api/stories', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
-                },
-                body: JSON.stringify({ story }),
-              }).catch(() => {});
-            }}
-            onDeleteStory={handleDeleteStory}
-            onToggleLikePost={handleToggleLikePost}
-            onToggleRepost={handleToggleRepost}
-            onToggleSavePost={(postId) => {
-              setSnapshot((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  posts: prev.posts.map((p) => {
-                    if (p.id !== postId) return p;
-                    const saved = p.savedBy.includes(prev.currentUser.id);
-                    return {
-                      ...p,
-                      savedBy: saved
-                        ? p.savedBy.filter((id) => id !== prev.currentUser.id)
-                        : [...p.savedBy, prev.currentUser.id],
-                    };
-                  }),
-                };
-              });
-            }}
-            onAddComment={(postId, text) => {
-              const comment: SocialPost['comments'][number] = {
-                id: `cmt-${Date.now()}`,
-                authorId: snapshot.currentUser.id,
-                authorName: snapshot.currentUser.name,
-                authorHandle: snapshot.currentUser.handle,
-                authorAvatar: snapshot.currentUser.avatarUrl,
-                text,
-                timestamp: Date.now(),
-              };
-              const ev: MeshEventPayload = { kind: 'social:post-comment', postId, comment };
-              applyMeshEvent(ev);
-              meshRef.current?.sendMeshEvent(ev);
-            }}
-            onSharePostToChat={handleSharePostToChat}
-            onMarkStoryViewed={(storyId) => {
-              setSnapshot((prev) => {
-                if (!prev) return prev;
-                const already = prev.stories
-                  .find((s) => s.id === storyId)
-                  ?.viewedBy.includes(prev.currentUser.id);
-                if (already) return prev;
-                return {
-                  ...prev,
-                  stories: prev.stories.map((s) =>
-                    s.id === storyId
-                      ? { ...s, viewedBy: [...s.viewedBy, prev.currentUser.id] }
-                      : s
-                  ),
-                };
-              });
-            }}
-            onPinStoryToHighlight={(storyId, highlightTitle) => {
-              const story = snapshot.stories.find((s) => s.id === storyId);
-              if (!story) return;
-              setSnapshot((prev) => {
-                if (!prev) return prev;
-                const existing = prev.highlights.find(
-                  (h) =>
-                    h.ownerId === prev.currentUser.id &&
-                    h.title.toLowerCase() === highlightTitle.toLowerCase()
-                );
-                if (existing) {
-                  return {
-                    ...prev,
-                    highlights: prev.highlights.map((h) =>
-                      h.id === existing.id
-                        ? { ...h, storyIds: Array.from(new Set([...h.storyIds, storyId])) }
-                        : h
-                    ),
-                  };
-                }
-                const created: HighlightCollection = {
-                  id: `hl-${Date.now()}`,
-                  ownerId: prev.currentUser.id,
-                  title: highlightTitle,
-                  coverUrl: story.mediaUrl,
-                  coverColor: '#18181b',
-                  storyIds: [storyId],
-                };
-                return {
-                  ...prev,
-                  highlights: [...prev.highlights, created],
-                };
-              });
-            }}
-            onOpenProfile={(userId) => {
-              setViewedProfileId(userId);
-              setActiveSection('profile');
-            }}
-            onOpenSearch={() => setShowUserSearch(true)}
-            onRequestFollow={(targetUserId) => {
-              const rel: FollowRelation = {
-                fromUserId: snapshot.currentUser.id,
-                toUserId: targetUserId,
-                status: 'pending',
-                timestamp: Date.now(),
-              };
-              const ev: MeshEventPayload = { kind: 'social:follow-request', relation: rel };
-              applyMeshEvent(ev);
-              meshRef.current?.sendMeshEvent(ev);
-            }}
-            onRespondFollow={(fromUserId, accept) => {
-              const ev: MeshEventPayload = {
-                kind: 'social:follow-respond',
-                fromUserId,
-                toUserId: snapshot.currentUser.id,
-                status: accept ? 'accepted' : 'rejected',
-              };
-              applyMeshEvent(ev);
-              meshRef.current?.sendMeshEvent(ev);
-            }}
-          />
+        {activeSection === 'users' && (
+          <div className={`flex-1 overflow-y-auto custom-scroll ${isMobileLayout ? 'pb-24' : ''}`}>
+            <UsersDirectoryView
+              currentUser={snapshot.currentUser}
+              profiles={snapshot.profiles}
+              globalPeers={globalPeers}
+              roomPeers={peers}
+              followRelations={snapshot.followRelations}
+              blockedUserIds={blockedUserIds}
+              contactPrefs={contactPrefs}
+              onMergeDirectoryProfiles={mergeDirectoryProfiles}
+              onOpenProfile={(userId) => {
+                setViewedProfileId(userId);
+                setActiveSection('profile');
+              }}
+              onStartPrivateChat={openOrCreatePrivateChat}
+              onStartCallWithUser={handleStartCallWithUser}
+              onRequestFollow={handleFollowRequest}
+              onToggleBlockUser={handleToggleBlockUser}
+            />
+          </div>
+        )}
+
+        {activeSection === 'calls' && (
+          <div className={`flex-1 overflow-y-auto custom-scroll ${isMobileLayout ? 'pb-24' : ''}`}>
+            <CallsView
+              currentUser={snapshot.currentUser}
+              groups={snapshot.groups}
+              messagesByRoom={snapshot.messagesByRoom}
+              profiles={snapshot.profiles}
+              contacts={otherUsers}
+              contactPrefs={contactPrefs}
+              globalPeers={globalPeers}
+              roomPeers={peers}
+              onStartCallWithUser={handleStartCallWithUser}
+              onStartCallInRoom={handleStartCallInRoom}
+              onOpenProfile={(userId) => {
+                setViewedProfileId(userId);
+                setActiveSection('profile');
+              }}
+            />
+          </div>
+        )}
+
+        {activeSection === 'notifications' && (
+          <div className={`flex-1 overflow-y-auto custom-scroll ${isMobileLayout ? 'pb-24' : ''}`}>
+            <NotificationsView
+              currentUser={snapshot.currentUser}
+              profiles={snapshot.profiles}
+              followRelations={snapshot.followRelations}
+              notifications={snapshot.notifications || []}
+              posts={[]}
+              onRespondFollow={handleRespondFollow}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onClearNotifications={handleClearNotifications}
+              onOpenProfile={(userId) => {
+                setViewedProfileId(userId);
+                setActiveSection('profile');
+              }}
+              onOpenViewer={() => {}}
+              authToken={authTokenRef.current}
+            />
+          </div>
         )}
       </main>
+      </div>
 
-      {/* Mobile iOS 27 Floating Glass Pill Bottom Dock */}
-      <nav
-        aria-label="Navegação mobile"
-        className={`md:hidden fixed bottom-2.5 left-3 right-3 z-30 h-14 px-1.5 rounded-full border border-black/[0.08] dark:border-white/[0.12] shadow-2xl grid grid-cols-5 items-center gap-1 ${glassSurfaceClass}`}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setViewedProfileId(snapshot.currentUser.id);
-            setActiveSection('profile');
-          }}
-          className={`h-11 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all cursor-pointer ${
-            activeSection === 'profile'
-              ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400'
-              : 'text-zinc-500 dark:text-zinc-400'
-          }`}
+      {/* Floating Bottom Navigation Bar for Mobile Mode */}
+      {showMobileBottomNav && (
+        <nav
+          aria-label="Navegação inferior mobile"
+          className="absolute bottom-0 inset-x-0 z-30 px-3 pappo-mobile-safe-bottom pointer-events-none"
         >
-          <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
-          <span>Perfil</span>
-        </button>
+          <div className="floating-pill rounded-[26px] p-1.5 grid grid-cols-5 gap-1 pointer-events-auto shadow-xl">
+            {(
+              [
+                {
+                  id: 'chat',
+                  label: 'Chats',
+                  icon: MessageSquare,
+                  badge: totalUnreadCount,
+                  active: activeSection === 'chat',
+                  onClick: () => {
+                    setActiveSection('chat');
+                    setMobileChatScreen('list');
+                  },
+                },
+                {
+                  id: 'users',
+                  label: 'Pessoas',
+                  icon: Users,
+                  badge: 0,
+                  active: activeSection === 'users',
+                  onClick: () => setActiveSection('users'),
+                },
+                {
+                  id: 'calls',
+                  label: 'Calls',
+                  icon: Phone,
+                  badge: 0,
+                  active: activeSection === 'calls',
+                  onClick: () => setActiveSection('calls'),
+                },
+                {
+                  id: 'notifications',
+                  label: 'Avisos',
+                  icon: Bell,
+                  badge: totalNotificationsBadge,
+                  active: activeSection === 'notifications',
+                  onClick: () => setActiveSection('notifications'),
+                },
+                {
+                  id: 'profile',
+                  label: 'Perfil',
+                  icon: User,
+                  badge: 0,
+                  active: activeSection === 'profile',
+                  onClick: () => {
+                    setViewedProfileId(snapshot.currentUser.id);
+                    setActiveSection('profile');
+                  },
+                },
+              ] as const
+            ).map((item) => {
+              const IconComp = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={item.label}
+                  className={`relative min-h-[48px] rounded-[20px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all cursor-pointer ${
+                    item.active
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
+                  }`}
+                >
+                  <IconComp className="w-[18px] h-[18px] shrink-0" strokeWidth={item.active ? 2.2 : 1.9} />
+                  <span className="truncate max-w-full px-0.5">{item.label}</span>
+                  {item.badge > 0 && (
+                    <span
+                      className={`absolute top-1 right-2 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
+                        item.active
+                          ? 'bg-primary-foreground text-primary'
+                          : 'bg-primary text-primary-foreground'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
-        <button
-          type="button"
-          onClick={() => setActiveSection('chat')}
-          className={`relative h-11 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all cursor-pointer ${
-            activeSection === 'chat'
-              ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400'
-              : 'text-zinc-500 dark:text-zinc-400'
-          }`}
-        >
-          <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.75} />
-          <span>Chat</span>
-          {totalUnreadCount > 0 && (
-            <span className="absolute top-1 right-3 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
-              {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
-            </span>
-          )}
-        </button>
+      <OfflineIndicator />
 
-        <button
-          type="button"
-          onClick={() => setActiveSection('feed')}
-          className={`relative h-11 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all cursor-pointer ${
-            activeSection === 'feed'
-              ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400'
-              : 'text-zinc-500 dark:text-zinc-400'
-          }`}
+      {callNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full ios27-glass text-xs font-semibold text-[var(--ink)] shadow-xl pointer-events-none"
         >
-          <Compass className="w-[18px] h-[18px]" strokeWidth={1.75} />
-          <span>Feed</span>
-          {pendingFollowCount > 0 && (
-            <span className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-rose-500" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowUserSearch(true)}
-          className="h-11 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 cursor-pointer"
-        >
-          <Search className="w-[18px] h-[18px]" strokeWidth={1.75} />
-          <span>Buscar</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSettingsInitialTab('profile');
-            setShowSettings(true);
-          }}
-          className="h-11 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 cursor-pointer"
-        >
-          <Settings className="w-[18px] h-[18px]" strokeWidth={1.75} />
-          <span>Ajustes</span>
-        </button>
-      </nav>
+          {callNotice}
+        </div>
+      )}
 
       {/* Incoming Call Toast */}
       {incomingCall && !activeCall && (
         <div
           role="dialog"
           aria-label="Chamada recebida"
-          className="fixed top-4 right-4 z-50 w-80 rounded-[28px] bg-zinc-900/90 backdrop-blur-2xl text-white border border-white/15 shadow-2xl p-4 flex items-center justify-between gap-3"
+          className="fixed top-4 right-4 max-sm:left-3 max-sm:right-3 max-sm:w-auto sm:w-84 z-50 rounded-[24px] bg-[#111b21]/95 backdrop-blur-2xl text-white border border-white/15 shadow-2xl p-4 flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <Avatar src={incomingCall.callerAvatar} name={incomingCall.callerName} size="md" />
+            <div className="relative shrink-0">
+              <span className="absolute -inset-1 rounded-full border-2 border-emerald-500 animate-ping opacity-60" />
+              <Avatar src={incomingCall.callerAvatar} name={incomingCall.callerName} size="md" />
+            </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold truncate">{incomingCall.callerName}</p>
-              <p className="text-xs text-zinc-400">
-                Chamada de {incomingCall.mode === 'video' ? 'vídeo' : 'áudio'}...
+              <p className="text-xs text-emerald-300 truncate">
+                Chamada de {incomingCall.mode === 'video' ? 'vídeo' : 'áudio'}
+                {incomingCall.groupName && incomingCall.groupName !== incomingCall.callerName
+                  ? ` · ${incomingCall.groupName}`
+                  : '...'}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setIncomingCall(null)}
-              className="px-3 py-1.5 rounded-full bg-zinc-800 text-xs font-medium cursor-pointer"
+              onClick={() => {
+                meshRef.current?.sendCallReject(
+                  incomingCall.callId,
+                  incomingCall.roomCode,
+                  incomingCall.callerId ? [incomingCall.callerId] : undefined
+                );
+                setIncomingCall(null);
+              }}
+              className="px-3 py-1.5 rounded-full bg-rose-600/90 hover:bg-rose-600 text-white text-xs font-semibold cursor-pointer"
             >
               Recusar
             </button>
             <button
               type="button"
               onClick={() => {
-                if (!currentGroup) return;
-                meshRef.current?.sendCallAccept(incomingCall.callId);
+                const targetRoomCode =
+                  incomingCall.roomCode ||
+                  currentGroup?.roomCode ||
+                  buildDmRoomCode(snapshot.currentUser.id, incomingCall.callerId);
+                const callerId = incomingCall.callerId;
+                const callTitle = incomingCall.groupName || incomingCall.callerName;
+
+                setSnapshot((prev) => {
+                  if (!prev) return prev;
+                  const existingGrp = prev.groups[targetRoomCode];
+                  const nextGroups = existingGrp
+                    ? prev.groups
+                    : {
+                        ...prev.groups,
+                        [targetRoomCode]: {
+                          roomCode: targetRoomCode,
+                          name: callTitle,
+                          description: '',
+                          avatarUrl: incomingCall.callerAvatar || '',
+                          accentColor: 'emerald',
+                          wallpaper: 'minimal',
+                          creatorId: callerId || prev.currentUser.id,
+                          hostPeerId: '',
+                          createdAt: Date.now(),
+                          kind: 'dm',
+                          dmParticipantIds: [callerId, prev.currentUser.id].filter(Boolean),
+                          memberIds: [callerId, prev.currentUser.id].filter(Boolean),
+                          allowCalls: true,
+                          allowMedia: true,
+                          requireApproval: false,
+                        } satisfies GroupConfig,
+                      };
+                  return {
+                    ...prev,
+                    activeRoomCode: targetRoomCode,
+                    groups: nextGroups,
+                    unreadByRoom: clearRoomUnread(prev.unreadByRoom || {}, targetRoomCode),
+                  };
+                });
+                setMobileChatScreen('thread');
+                setActiveSection('chat');
+                callReactionTimersRef.current.forEach((t) => window.clearTimeout(t));
+                callReactionTimersRef.current = [];
+                setCallMinimized(false);
+                setRemoteCallStates({});
+                setCallReactions([]);
+                setCallChatMessages([]);
+                meshRef.current?.sendCallAccept(
+                  incomingCall.callId,
+                  targetRoomCode,
+                  callerId ? [callerId] : undefined
+                );
                 setActiveCall({
                   callId: incomingCall.callId,
-                  roomCode: currentGroup.roomCode,
+                  roomCode: targetRoomCode,
+                  groupName: callTitle,
                   mode: incomingCall.mode,
-                  initiatorId: incomingCall.callerName,
+                  initiatorId: callerId || incomingCall.callerName,
+                  callerPeerId: incomingCall.callerPeerId,
                   startedAt: Date.now(),
-                  participants: [snapshot.currentUser.id],
+                  participants: [snapshot.currentUser.id, ...(callerId ? [callerId] : [])],
+                  peerIds: incomingCall.callerPeerId ? [incomingCall.callerPeerId] : [],
                   status: 'active',
                 });
                 setIncomingCall(null);
               }}
-              className="px-3.5 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shadow-sm"
             >
               <PhoneIncoming className="w-3.5 h-3.5" />
               <span>Atender</span>
@@ -2815,28 +6323,146 @@ export default function App() {
       )}
 
       {/* Active Audio / Video Call Overlay */}
-      {activeCall && currentGroup && (
-        <CallOverlay
-          mode={activeCall.mode}
-          groupName={currentGroup.name}
-          currentUser={snapshot.currentUser}
-          peers={peers}
-          remoteStreams={remoteStreams}
-          onClose={() => {
-            meshRef.current?.sendCallEnd(activeCall.callId);
-            meshRef.current?.clearCallTracks();
-            setActiveCall(null);
-            setRemoteStreams({});
-          }}
-          onAttachStream={async (stream) => {
-            if (!meshRef.current) return;
-            await meshRef.current.attachLocalCallStream(
-              stream,
-              peers.map((p) => p.peerId)
-            );
-          }}
-        />
-      )}
+      {activeCall && (() => {
+        const callGroup = snapshot.groups[activeCall.roomCode] || currentGroup;
+        const callTargetIds = new Set(
+          resolveCallTargetUserIds(callGroup, [], activeCall.participants, snapshot.currentUser.id)
+        );
+        const combinedPeersMap = new Map<string, PeerNode>();
+        for (const p of [...peers, ...globalPeers]) {
+          if (
+            p.userId === snapshot.currentUser.id ||
+            callTargetIds.has(p.userId) ||
+            Boolean(remoteStreams[p.peerId])
+          ) {
+            combinedPeersMap.set(p.peerId, p);
+          }
+        }
+        const callPeers = Array.from(combinedPeersMap.values());
+        const callDisplayName = activeCall.groupName || callGroup?.name || 'Chamada';
+
+        return (
+          <CallOverlay
+            callId={activeCall.callId}
+            mode={activeCall.mode}
+            roomCode={activeCall.roomCode}
+            groupName={callDisplayName}
+            callStatus={activeCall.status}
+            minimized={callMinimized}
+            currentUser={snapshot.currentUser}
+            peers={callPeers}
+            remoteStreams={remoteStreams}
+            remoteCallStates={remoteCallStates}
+            callStats={callStats}
+            callReactions={callReactions}
+            callChatMessages={callChatMessages}
+            onQualityPresetChange={(preset) => {
+              void meshRef.current?.setVideoQualityPreset(preset);
+            }}
+            onSendCodeFrame={(packet) => {
+              meshRef.current?.sendCallCodeFrame({
+                callId: activeCall.callId,
+                roomCode: activeCall.roomCode,
+                targetUserIds: Array.from(callTargetIds),
+                packet,
+              });
+            }}
+            subscribeCallCodeFrame={subscribeCallCodeFrame}
+            onCallStateChange={(state) => {
+              meshRef.current?.sendCallState(
+                activeCall.callId,
+                state,
+                activeCall.roomCode,
+                Array.from(callTargetIds)
+              );
+            }}
+            onSendReaction={(emoji) => {
+              const reaction: CallReactionEvent = {
+                id: `rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                callId: activeCall.callId,
+                peerId,
+                userId: snapshot.currentUser.id,
+                userName: snapshot.currentUser.name,
+                emoji,
+                timestamp: Date.now(),
+              };
+              setCallReactions((prev) => [...prev.slice(-18), reaction]);
+              const timer = window.setTimeout(() => {
+                setCallReactions((prev) => prev.filter((item) => item.id !== reaction.id));
+              }, 3400);
+              callReactionTimersRef.current.push(timer);
+              meshRef.current?.sendCallReaction(
+                activeCall.callId,
+                emoji,
+                activeCall.roomCode,
+                Array.from(callTargetIds)
+              );
+            }}
+            onSendCallChat={(text) => {
+              const msg: CallChatMessage = {
+                id: `cchat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                callId: activeCall.callId,
+                peerId,
+                userId: snapshot.currentUser.id,
+                userName: snapshot.currentUser.name,
+                text,
+                timestamp: Date.now(),
+              };
+              setCallChatMessages((prev) => [...prev.slice(-80), msg]);
+              meshRef.current?.sendCallChat(
+                activeCall.callId,
+                text,
+                activeCall.roomCode,
+                Array.from(callTargetIds)
+              );
+            }}
+            onReconnect={() => {
+              void meshRef.current?.reconnectAllCallPeers();
+              showCallNotice('Reconectando áudio e vídeo em tempo real...');
+            }}
+            onMinimize={() => setCallMinimized(true)}
+            onRestore={() => setCallMinimized(false)}
+            onClose={() => {
+              const durationSec = Math.max(0, Math.round((Date.now() - activeCall.startedAt) / 1000));
+              const hasConnectedPeer =
+                activeCall.status === 'active' ||
+                Object.keys(remoteStreams).length > 0 ||
+                activeCall.participants.length > 1;
+              if (activeCall.initiatorId === snapshot.currentUser.id) {
+                emitCallLog(
+                  activeCall.roomCode,
+                  activeCall.mode,
+                  hasConnectedPeer ? 'ended' : 'missed',
+                  hasConnectedPeer ? durationSec : undefined
+                );
+              }
+              meshRef.current?.sendCallEnd(
+                activeCall.callId,
+                activeCall.roomCode,
+                Array.from(callTargetIds)
+              );
+              meshRef.current?.clearCallTracks();
+              callReactionTimersRef.current.forEach((t) => window.clearTimeout(t));
+              callReactionTimersRef.current = [];
+              setActiveCall(null);
+              setCallMinimized(false);
+              setRemoteStreams({});
+              setRemoteCallStates({});
+              setCallStats(null);
+              setCallReactions([]);
+              setCallChatMessages([]);
+            }}
+            onAttachStream={async (stream) => {
+              if (!meshRef.current) return;
+              const mergedPeerIds = mergeUniquePeerIds(
+                activeCall.peerIds,
+                callPeers.filter((p) => p.userId !== snapshot.currentUser.id).map((p) => p.peerId)
+              );
+              await meshRef.current.attachLocalCallStream(stream, mergedPeerIds);
+            }}
+          />
+        );
+      })()}
 
       {/* Global User Directory Search Modal */}
       {showUserSearch && (
@@ -2853,17 +6479,7 @@ export default function App() {
             setActiveSection('profile');
           }}
           onStartPrivateChat={openOrCreatePrivateChat}
-          onRequestFollow={(targetUserId) => {
-            const rel: FollowRelation = {
-              fromUserId: snapshot.currentUser.id,
-              toUserId: targetUserId,
-              status: 'pending',
-              timestamp: Date.now(),
-            };
-            const ev: MeshEventPayload = { kind: 'social:follow-request', relation: rel };
-            applyMeshEvent(ev);
-            meshRef.current?.sendMeshEvent(ev);
-          }}
+          onRequestFollow={handleFollowRequest}
           onToggleBlockUser={handleToggleBlockUser}
         />
       )}
@@ -2873,11 +6489,14 @@ export default function App() {
         <GroupAdminModal
           group={currentGroup}
           peers={peers}
+          globalPeers={globalPeers}
+          globalHostPeerId={globalHostPeerId}
           profiles={snapshot.profiles}
           currentUserId={snapshot.currentUser.id}
           currentPeerId={peerId}
           isCurrentUserAdmin={isCurrentUserAdmin}
           connectionStatus={connectionStatus}
+          initialTab={groupAdminInitialTab}
           onClose={() => setShowGroupAdmin(false)}
           onOpenRoomSwitcher={() => {
             setShowGroupAdmin(false);
@@ -2893,11 +6512,7 @@ export default function App() {
             setViewedProfileId(userId);
             setActiveSection('profile');
           }}
-          onUpdateGroup={(updated) => {
-            const ev: MeshEventPayload = { kind: 'group:config', config: updated };
-            applyMeshEvent(ev);
-            meshRef.current?.sendMeshEvent(ev);
-          }}
+          onUpdateGroup={handleUpdateGroup}
           onTransferHost={(targetPeerId) => {
             meshRef.current?.transferHost(targetPeerId);
           }}
@@ -2922,44 +6537,57 @@ export default function App() {
         />
       )}
 
-      {/* Account & System Settings Modal */}
+      {/* Pappo® Settings & Tools Modal */}
       {showSettings && (
-        <SettingsModal
-          currentUser={snapshot.currentUser}
-          profiles={snapshot.profiles}
-          settings={snapshot.settings}
-          stickers={snapshot.stickers || []}
-          vaultAccounts={vaultProfilesList}
+        <PappoSettingsModal
+          uiSettings={uiSettings}
+          snippets={pappoSnippets}
+          scratchNote={pappoScratchNote}
+          draftText={draftText}
+          totalChats={Object.keys(snapshot.groups).length}
+          totalMessages={totalMessagesCount}
+          customWallpapersCount={customWallpapersCount}
           blockedUsers={blockedUsersList}
-          connectionStatus={connectionStatus}
-          latencyMs={latencyMs}
-          initialTab={settingsInitialTab}
+          stickers={snapshot.stickers || []}
+          currentUser={snapshot.currentUser}
+          vaultProfiles={vaultProfilesList}
+          allProfiles={snapshot.profiles}
+          networkDiagnostics={networkDiagnostics}
+          initialTab={pappoSettingsTab}
+          initialToolTab={pappoToolTab}
+          effectiveLayoutMode={effectiveLayoutMode}
+          authToken={authTokenRef.current}
           onClose={() => setShowSettings(false)}
-          onUpdateProfile={(updatedProfile) => {
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    currentUser: updatedProfile,
-                    profiles: { ...prev.profiles, [updatedProfile.id]: updatedProfile },
-                  }
-                : prev
-            );
-            meshRef.current?.updateUserProfile(updatedProfile);
-            meshRef.current?.sendMeshEvent({ kind: 'profile:update', profile: updatedProfile });
-            void syncAccountToServer({ profile: updatedProfile });
+          onUpdateUiSettings={(patch) => setUiSettings((prev) => ({ ...prev, ...patch }))}
+          onResetAppearance={() => {
+            setUiSettings({ ...PAPPO_DEFAULT_SETTINGS });
+            notifyPappo('Aparência restaurada para o padrão Pappo®.');
           }}
-          onUpdateSettings={(nextSettings) => {
-            setSnapshot((prev) => (prev ? { ...prev, settings: nextSettings } : prev));
-            void syncAccountToServer({ settings: nextSettings });
+          onUpdateSnippets={setPappoSnippets}
+          onUpdateScratchNote={setPappoScratchNote}
+          onInsertIntoComposer={(text) => {
+            setExternalInsertText({ id: Date.now(), text });
+            setActiveSection('chat');
+            setMobileChatScreen('thread');
+            notifyPappo('Texto inserido na conversa.');
           }}
+          onSelectDeviceAccount={(accountId) => {
+            handleSelectDeviceAccount(accountId);
+            setShowSettings(false);
+            notifyPappo('Conta alternada.');
+          }}
+          onRemoveDeviceAccount={handleRemoveDeviceAccount}
+          onAddAccountSuccess={(payload) => {
+            handleAuthSuccess(payload);
+            setShowSettings(false);
+            notifyPappo(`Conta conectada: ${payload.profile.name}`);
+          }}
+          onOpenProfileEditor={() => setShowPappoProfileModal(true)}
+          onOptimizeNetwork={handleOptimizeNetwork}
+          onRefreshNetworkDiagnostics={refreshNetworkDiagnostics}
+          onToggleBlockUser={handleToggleBlockUser}
           onCreateSticker={handleCreateSticker}
           onDeleteSticker={handleDeleteSticker}
-          onSwitchAccount={handleSwitchAccount}
-          onCreateAccount={handleCreateAccount}
-          onDeleteAccount={handleDeleteAccount}
-          onSignOutToAuthGate={handleSignOutToAuthGate}
-          onToggleBlockUser={handleToggleBlockUser}
           onExportBackup={() => {
             const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
               type: 'application/json',
@@ -2967,46 +6595,70 @@ export default function App() {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `pulso-backup-${currentGroup?.roomCode || 'conta'}.json`;
+            a.download = `pappo-backup-${currentGroup?.roomCode || 'conta'}.json`;
             a.click();
             URL.revokeObjectURL(url);
+            notifyPappo('Backup exportado.');
           }}
+          onImportBackup={handleImportBackupJson}
           onResetLocalData={async () => {
             await clearLocalSnapshot();
             const fresh = normalizeLoadedSnapshot(createInitialSnapshot());
+            authTokenRef.current = null;
             setAuthToken(null);
             setHasSavedDeviceAccount(false);
             setVaultAccounts({ [fresh.currentUser.id]: fresh });
             setActiveAccountId(fresh.currentUser.id);
             setViewedProfileId(fresh.currentUser.id);
-            setActiveSection('profile');
+            setActiveSection('chat');
             setShowSettings(false);
             setHasEnteredApp(false);
           }}
+          onSignOut={handleSignOutToAuthGate}
+          onNotify={notifyPappo}
         />
       )}
 
-      {/* iOS 27 Conversations, Contacts & Group Switcher Modal */}
+      {/* Pappo® Profile Editor Modal */}
+      {showPappoProfileModal && (
+        <PappoProfileModal
+          profile={snapshot.currentUser}
+          allProfiles={snapshot.profiles}
+          onClose={() => setShowPappoProfileModal(false)}
+          onSave={(updated) => {
+            handleUpdateProfile(updated);
+            setShowPappoProfileModal(false);
+            notifyPappo('Perfil atualizado.');
+          }}
+          onNotify={notifyPappo}
+        />
+      )}
+
+      {/* OpenBSP Conversations, Contacts & Group Switcher Modal */}
       {showRoomSwitcher && (
         <div
           role="dialog"
           aria-label="Contatos, grupos e conversas"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-lg rounded-[32px] bg-white/95 dark:bg-zinc-900/90 backdrop-blur-2xl border border-black/[0.08] dark:border-white/[0.12] shadow-2xl p-6 space-y-5">
+          <div
+            className={`w-full rounded-2xl bg-[var(--card)] border border-[var(--line)] shadow-2xl p-4 sm:p-6 space-y-4 transition-all ${
+              switcherTab === 'create' ? 'max-w-2xl' : 'max-w-lg'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold">Conversas e Contatos</h3>
               <button
                 type="button"
                 onClick={() => setShowRoomSwitcher(false)}
                 aria-label="Fechar"
-                className="w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-lg bg-[var(--bg)] border border-[var(--line)] flex items-center justify-center cursor-pointer hover:bg-[var(--card2)]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-zinc-100 dark:bg-zinc-800/80">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[var(--bg)] border border-[var(--line)]">
               {([
                 { id: 'contacts', label: 'Grupos e Contatos' },
                 { id: 'create', label: 'Criar Grupo' },
@@ -3016,10 +6668,10 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setSwitcherTab(tab.id)}
-                  className={`py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  className={`py-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                     switcherTab === tab.id
-                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                      : 'text-zinc-500 dark:text-zinc-400'
+                      ? 'bg-[var(--card)] text-[var(--ink)] shadow-sm'
+                      : 'text-[var(--mut)]'
                   }`}
                 >
                   {tab.label}
@@ -3030,11 +6682,11 @@ export default function App() {
             {switcherTab === 'contacts' && (
               <div className="space-y-4 max-h-80 overflow-y-auto scrollbar-thin">
                 <div className="space-y-1.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mut)]">
                     Grupos ({Object.values(snapshot.groups).filter((g) => g.kind === 'group').length})
                   </p>
                   {Object.values(snapshot.groups).filter((g) => g.kind === 'group').length === 0 ? (
-                    <p className="text-xs text-zinc-500 py-2">
+                    <p className="text-xs text-[var(--mut)] py-2">
                       Nenhum grupo ativo. Crie um novo ou entre por código.
                     </p>
                   ) : (
@@ -3048,10 +6700,10 @@ export default function App() {
                         return (
                           <div
                             key={grp.roomCode}
-                            className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl border transition-colors ${
+                            className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-lg border transition-colors ${
                               isActive
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-zinc-50 dark:bg-zinc-950/70 border-black/[0.05] dark:border-white/[0.06]'
+                                ? 'bg-primary text-primary-foreground border-transparent'
+                                : 'bg-[var(--bg)] border-[var(--line)]'
                             }`}
                           >
                             <button
@@ -3070,6 +6722,7 @@ export default function App() {
                                     : prev
                                 );
                                 setShowRoomSwitcher(false);
+                                setMobileChatScreen('thread');
                                 setActiveSection('chat');
                               }}
                               className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
@@ -3144,8 +6797,8 @@ export default function App() {
                             key={grp.roomCode}
                             className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl border ${
                               isActive
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-zinc-50 dark:bg-zinc-950/70 border-black/[0.05] dark:border-white/[0.06]'
+                                ? 'bg-primary text-primary-foreground border-transparent'
+                                : 'bg-zinc-50 dark:bg-[#202c33] border-black/[0.06] dark:border-white/[0.08]'
                             }`}
                           >
                             <button
@@ -3164,6 +6817,7 @@ export default function App() {
                                     : prev
                                 );
                                 setShowRoomSwitcher(false);
+                                setMobileChatScreen('thread');
                                 setActiveSection('chat');
                               }}
                               className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
@@ -3178,7 +6832,7 @@ export default function App() {
                                   <span
                                     className="w-2 h-2 rounded-full shrink-0"
                                     style={{
-                                      backgroundColor: partner?.accentColor || '#6366f1',
+                                      backgroundColor: partner?.accentColor || '#18181b',
                                     }}
                                   />
                                   <span>{displayName}</span>
@@ -3263,7 +6917,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => openOrCreatePrivateChat(prof.id)}
-                              className="px-3 py-1 rounded-full bg-blue-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                              className="px-3 py-1 rounded-full bg-primary text-primary-foreground text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                             >
                               Conversar
                             </button>
@@ -3296,83 +6950,67 @@ export default function App() {
             )}
 
             {switcherTab === 'create' && (
-              <div className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="new-group-name"
-                    className="block text-xs font-medium text-zinc-500 mb-1"
-                  >
-                    Nome do novo grupo
-                  </label>
-                  <input
-                    id="new-group-name"
-                    type="text"
-                    value={newGroupNameInput}
-                    onChange={(e) => setNewGroupNameInput(e.target.value)}
-                    placeholder="Ex: Design & Café"
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm"
-                  />
-                </div>
-                <div className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] text-zinc-500">Código gerado</p>
-                    <p className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
-                      {newGroupCodeInput}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setNewGroupCodeInput(generateRoomCode('PLS'))}
-                    className="px-3 py-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 text-xs font-medium cursor-pointer"
-                  >
-                    Gerar outro
-                  </button>
-                </div>
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowRoomSwitcher(false)}
-                    className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const code = newGroupCodeInput;
-                      const cleanName = newGroupNameInput.trim() || `Grupo ${code.slice(4, 8)}`;
-                      const created: GroupConfig = {
-                        roomCode: code,
-                        kind: 'group',
-                        name: cleanName,
-                        description: 'Grupo criado e hospedado no seu dispositivo.',
-                        avatarUrl: '',
-                        creatorId: snapshot.currentUser.id,
-                        hostPeerId: peerId,
-                        accentColor: 'blue',
-                        wallpaper: 'minimal',
-                        allowMedia: true,
-                        allowCalls: true,
-                        requireApproval: false,
-                        createdAt: Date.now(),
-                      };
-                      setSnapshot({
-                        ...snapshot,
-                        activeRoomCode: code,
-                        groups: { ...snapshot.groups, [code]: created },
-                        messagesByRoom: { ...snapshot.messagesByRoom, [code]: [] },
-                      });
-                      setNewGroupNameInput('');
-                      setNewGroupCodeInput(generateRoomCode('PLS'));
-                      setShowRoomSwitcher(false);
-                      setActiveSection('chat');
-                    }}
-                    className="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    Criar grupo
-                  </button>
-                </div>
-              </div>
+              <CreateGroupModal
+                embedded
+                currentUser={snapshot.currentUser}
+                contacts={otherUsers}
+                onlineUserIds={
+                  new Set([
+                    ...globalPeers.map((p) => p.userId).filter(Boolean),
+                    ...peers.map((p) => p.userId).filter(Boolean),
+                  ])
+                }
+                currentPeerId={peerId}
+                initialCode={newGroupCodeInput}
+                onCancel={() => setShowRoomSwitcher(false)}
+                onNotify={notifyPappo}
+                onCreate={(created) => {
+                  const welcomeMsg: ChatMessage = {
+                    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    roomCode: created.roomCode,
+                    senderId: snapshot.currentUser.id,
+                    senderName: snapshot.currentUser.name,
+                    senderHandle: snapshot.currentUser.handle,
+                    senderAvatar: snapshot.currentUser.avatarUrl,
+                    text: `Grupo "${created.name}" criado por ${snapshot.currentUser.name}. Código: ${created.roomCode}.`,
+                    textStyle: 'normal',
+                    bubbleEffect: 'none',
+                    screenEffect: 'none',
+                    timestamp: Date.now(),
+                    attachments: [],
+                    reactions: {},
+                    systemEvent: true,
+                    deliveredTo: [snapshot.currentUser.id],
+                    readBy: [snapshot.currentUser.id],
+                  };
+                  setSnapshot((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          activeRoomCode: created.roomCode,
+                          groups: { ...prev.groups, [created.roomCode]: created },
+                          messagesByRoom: {
+                            ...prev.messagesByRoom,
+                            [created.roomCode]: [welcomeMsg],
+                          },
+                        }
+                      : prev
+                  );
+                  sendAndPersistChatEvent(
+                    { kind: 'group:config', config: created },
+                    { roomGroup: created, targetUserIds: created.memberIds }
+                  );
+                  sendAndPersistChatEvent(
+                    { kind: 'chat:message', message: welcomeMsg },
+                    { roomGroup: created, targetUserIds: created.memberIds }
+                  );
+                  setNewGroupNameInput('');
+                  setNewGroupCodeInput(generateRoomCode('PLS'));
+                  setShowRoomSwitcher(false);
+                  setMobileChatScreen('thread');
+                  setActiveSection('chat');
+                }}
+              />
             )}
 
             {switcherTab === 'join' && (
@@ -3380,19 +7018,19 @@ export default function App() {
                 <div>
                   <label
                     htmlFor="switch-code"
-                    className="block text-xs font-medium text-zinc-500 mb-1"
+                    className="block text-xs font-medium text-[var(--mut)] mb-1"
                   >
                     Código de acesso do grupo
                   </label>
                   <div className="relative">
-                    <KeyRound className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <KeyRound className="w-4 h-4 text-[var(--mut)] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="switch-code"
                       type="text"
                       value={newRoomCodeInput}
                       onChange={(e) => setNewRoomCodeInput(e.target.value.toUpperCase())}
                       placeholder="PLS-XXXX-XX"
-                      className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 font-mono text-sm"
+                      className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-lg bg-[var(--bg)] border border-[var(--line)] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
                   </div>
                 </div>
@@ -3400,7 +7038,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowRoomSwitcher(false)}
-                    className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                    className="px-4 py-2 rounded-lg text-xs font-medium cursor-pointer hover:bg-[var(--card2)]"
                   >
                     Cancelar
                   </button>
@@ -3409,21 +7047,32 @@ export default function App() {
                     onClick={() => {
                       const code = normalizeRoomCode(newRoomCodeInput);
                       if (!code) return;
-                      const grp: GroupConfig = snapshot.groups[code] || {
-                        roomCode: code,
-                        kind: 'group',
-                        name: `Grupo ${code}`,
-                        description: 'Conectado por código.',
-                        avatarUrl: '',
-                        creatorId: snapshot.currentUser.id,
-                        hostPeerId: peerId,
-                        accentColor: 'blue',
-                        wallpaper: 'minimal',
-                        allowMedia: true,
-                        allowCalls: true,
-                        requireApproval: false,
-                        createdAt: Date.now(),
-                      };
+                      const grp: GroupConfig = snapshot.groups[code]
+                        ? {
+                            ...snapshot.groups[code],
+                            memberIds: Array.from(
+                              new Set([
+                                ...(snapshot.groups[code].memberIds || []),
+                                snapshot.currentUser.id,
+                              ])
+                            ),
+                          }
+                        : {
+                            roomCode: code,
+                            kind: 'group',
+                            name: `Grupo ${code}`,
+                            description: 'Conectado por código.',
+                            avatarUrl: '',
+                            creatorId: '',
+                            memberIds: [snapshot.currentUser.id],
+                            hostPeerId: peerId,
+                            accentColor: 'emerald',
+                            wallpaper: 'minimal',
+                            allowMedia: true,
+                            allowCalls: true,
+                            requireApproval: false,
+                            createdAt: Date.now(),
+                          };
                       setSnapshot({
                         ...snapshot,
                         activeRoomCode: code,
@@ -3433,11 +7082,61 @@ export default function App() {
                           [code]: snapshot.messagesByRoom[code] || [],
                         },
                       });
+                      sendAndPersistChatEvent(
+                        { kind: 'group:config', config: grp },
+                        { roomGroup: grp }
+                      );
+                      if (authTokenRef.current) {
+                        fetch(`/api/chat/rooms/${encodeURIComponent(code)}/messages`, {
+                          headers: { Authorization: `Bearer ${authTokenRef.current}` },
+                        })
+                          .then((res) => (res.ok ? res.json() : null))
+                          .then(
+                            (
+                              data: {
+                                ok?: boolean;
+                                group?: GroupConfig | null;
+                                messages?: ChatMessage[];
+                              } | null
+                            ) => {
+                              if (!data?.ok) return;
+                              setSnapshot((prev) => {
+                                if (!prev) return prev;
+                                const nextMsgs = Array.isArray(data.messages)
+                                  ? mergeMessageHistory(
+                                      prev.messagesByRoom[code] || [],
+                                      data.messages
+                                    )
+                                  : prev.messagesByRoom[code] || [];
+                                return {
+                                  ...prev,
+                                  groups: data.group
+                                    ? {
+                                        ...prev.groups,
+                                        [code]: mergeGroupConfigForUser(
+                                          prev.groups[code],
+                                          { ...data.group, roomCode: code },
+                                          prev.currentUser.id,
+                                          prev.profiles
+                                        ),
+                                      }
+                                    : prev.groups,
+                                  messagesByRoom: {
+                                    ...prev.messagesByRoom,
+                                    [code]: nextMsgs,
+                                  },
+                                };
+                              });
+                            }
+                          )
+                          .catch(() => {});
+                      }
                       setNewRoomCodeInput('');
                       setShowRoomSwitcher(false);
+                      setMobileChatScreen('thread');
                       setActiveSection('chat');
                     }}
-                    className="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-semibold cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
                   >
                     Entrar no grupo
                   </button>

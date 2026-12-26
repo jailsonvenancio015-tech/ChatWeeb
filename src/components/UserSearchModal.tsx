@@ -79,15 +79,15 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     <div
       role="dialog"
       aria-label="Buscar pessoas e perfis"
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-[30px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl border border-white/50 dark:border-white/15 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-xl bg-[var(--card)] text-[var(--ink)] border border-[var(--line)] shadow-xl overflow-hidden">
         {/* Header */}
-        <div className="shrink-0 px-5 sm:px-6 pt-5 pb-3 border-b border-zinc-200/80 dark:border-white/10 space-y-3">
+        <div className="shrink-0 px-5 pt-4 pb-3 border-b border-[var(--line)] space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="font-display text-lg font-bold">Buscar Pessoas</h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <h2 className="font-display text-base sm:text-lg font-bold">Buscar Pessoas</h2>
+              <p className="text-xs text-[var(--mut)]">
                 Encontre perfis por nome, @usuário ou ID exclusivo
               </p>
             </div>
@@ -95,35 +95,35 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Fechar busca de pessoas"
-              className="w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-[var(--card2)] border border-[var(--line)] flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
           <div className="relative">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--mut)] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Buscar por nome, @handle ou USR-XXXX..."
               autoFocus
-              className="w-full min-h-[42px] pl-10 pr-9 py-2 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full min-h-[40px] pl-10 pr-9 py-2 rounded-lg bg-[var(--card2)] border border-[var(--line)] text-sm text-[var(--ink)] placeholder:text-[var(--mut)] focus:outline-none focus:ring-2 focus:ring-primary/30"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Limpar busca"
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--mut)] hover:text-[var(--ink)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-zinc-100 dark:bg-zinc-800/80">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[var(--card2)] border border-[var(--line)]">
             {(
               [
                 ['all', 'Todos'],
@@ -135,10 +135,10 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setFilterTab(id)}
-                className={`py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                className={`py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
                   filterTab === id
-                    ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                    : 'text-zinc-500 dark:text-zinc-400'
+                    ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs border border-[var(--line)]'
+                    : 'text-[var(--mut)]'
                 }`}
               >
                 {label}
@@ -148,9 +148,9 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
         </div>
 
         {/* Results */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-2.5 scrollbar-thin">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2 scrollbar-thin">
           {results.length === 0 ? (
-            <div className="py-12 text-center text-sm text-zinc-500 dark:text-zinc-400">
+            <div className="py-12 text-center text-sm text-[var(--mut)]">
               {filterTab === 'blocked'
                 ? 'Nenhum usuário bloqueado.'
                 : 'Nenhum perfil encontrado para esta busca.'}
@@ -165,7 +165,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
               return (
                 <div
                   key={prof.id}
-                  className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200/80 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="p-3 rounded-xl bg-[var(--card2)]/65 border border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <button
                     type="button"
@@ -180,7 +180,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                       {isOnline && (
                         <span
                           title="Online agora"
-                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950"
+                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[var(--card)]"
                         />
                       )}
                     </div>
@@ -188,15 +188,15 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                       <div className="flex items-center gap-1.5">
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: prof.accentColor || '#3b82f6' }}
+                          style={{ backgroundColor: prof.accentColor || '#18181b' }}
                         />
                         <p className="text-sm font-semibold truncate">{prof.name}</p>
                       </div>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                        @{prof.handle} · <span className="font-mono">{prof.appId}</span>
+                      <p className="text-xs text-[var(--mut)] truncate font-mono">
+                        @{prof.handle} · {prof.appId}
                       </p>
                       {thought && (
-                        <p className="text-[11px] text-blue-600 dark:text-blue-400 truncate mt-0.5 flex items-center gap-1">
+                        <p className="text-[11px] text-foreground truncate mt-0.5 flex items-center gap-1">
                           <Sparkles className="w-3 h-3 shrink-0" />
                           <span>
                             {thought.emoji} {thought.text}
@@ -211,7 +211,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onToggleBlockUser(prof.id)}
-                        className="px-3.5 py-2 rounded-full bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold flex items-center gap-1 cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>Desbloquear</span>
@@ -224,29 +224,41 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                             onStartPrivateChat(prof.id);
                             onClose();
                           }}
-                          className="px-3.5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-primary hover:opacity-90 text-primary-foreground text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                           <span>Conversar</span>
                         </button>
 
                         {followStatus === 'accepted' ? (
-                          <span className="px-3 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 text-xs font-medium flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onRequestFollow(prof.id)}
+                            title="Clique para parar de seguir"
+                            aria-label={`Parar de seguir ${prof.name}`}
+                            className="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--line)] hover:border-rose-500/50 hover:text-rose-500 text-xs font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                          >
                             <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
                             <span>Seguindo</span>
-                          </span>
+                          </button>
                         ) : followStatus === 'pending' ? (
-                          <span className="px-3 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 text-xs font-medium text-zinc-500">
-                            Solicitado
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onRequestFollow(prof.id)}
+                            title="Clique para cancelar solicitação"
+                            aria-label={`Cancelar solicitação para ${prof.name}`}
+                            className="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--line)] hover:border-rose-500/50 hover:text-rose-500 text-xs font-medium text-[var(--mut)] cursor-pointer transition-colors"
+                          >
+                            Cancelar solicitação
+                          </button>
                         ) : (
                           <button
                             type="button"
                             onClick={() => onRequestFollow(prof.id)}
-                            className="px-3 py-2 rounded-full bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                            className="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--line)] hover:border-[var(--acc)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
                           >
-                            <UserPlus className="w-3.5 h-3.5" />
-                            <span>Seguir</span>
+                            <UserPlus className="w-3.5 h-3.5 text-[var(--acc)]" />
+                            <span>{prof.isPrivate ? 'Solicitar' : 'Seguir'}</span>
                           </button>
                         )}
 
@@ -255,7 +267,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                           onClick={() => onToggleBlockUser(prof.id)}
                           aria-label={`Bloquear ${prof.name}`}
                           title={`Bloquear ${prof.name}`}
-                          className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-rose-500/15 text-zinc-400 hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                          className="w-8 h-8 rounded-lg bg-[var(--card)] border border-[var(--line)] hover:border-rose-500/40 text-[var(--mut)] hover:text-rose-500 flex items-center justify-center cursor-pointer"
                         >
                           <Ban className="w-3.5 h-3.5" />
                         </button>

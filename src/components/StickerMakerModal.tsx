@@ -21,6 +21,8 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
   const [zoom, setZoom] = useState(1.1);
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
 
+  const [saving, setSaving] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -33,12 +35,12 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const size = 512;
+      const size = 360;
       canvas.width = size;
       canvas.height = size;
       ctx.clearRect(0, 0, size, size);
 
-      const padding = frameStyle === 'diecut' ? 28 : 16;
+      const padding = frameStyle === 'diecut' ? 20 : 12;
       const innerSize = size - padding * 2;
       const scale = Math.max(innerSize / img.width, innerSize / img.height) * zoom;
       const drawW = img.width * scale;
@@ -52,7 +54,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
         ctx.arc(size / 2, size / 2, innerSize / 2, 0, Math.PI * 2);
         ctx.clip();
       } else if (frameStyle === 'rounded' || frameStyle === 'diecut') {
-        const radius = frameStyle === 'diecut' ? 96 : 76;
+        const radius = frameStyle === 'diecut' ? 68 : 54;
         ctx.beginPath();
         ctx.roundRect(padding, padding, innerSize, innerSize, radius);
         ctx.clip();
@@ -64,11 +66,11 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
       if (frameStyle === 'diecut') {
         ctx.save();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 18;
+        ctx.lineWidth = 12;
         ctx.shadowColor = 'rgba(0,0,0,0.35)';
-        ctx.shadowBlur = 18;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.roundRect(padding, padding, innerSize, innerSize, 96);
+        ctx.roundRect(padding, padding, innerSize, innerSize, 68);
         ctx.stroke();
         ctx.restore();
       }
@@ -89,14 +91,46 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
     e.target.value = '';
   };
 
-  const handleConfirm = (e: React.FormEvent) => {
+  const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!previewDataUrl) return;
+    if (!previewDataUrl || saving) return;
+    setSaving(true);
+    let finalUrl = previewDataUrl;
+    try {
+      const match = previewDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (match && previewDataUrl.length > 24 * 1024) {
+        const binary = atob(match[2]);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const res = await fetch('/api/media/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': match[1] || 'image/png',
+            'X-File-Name': encodeURIComponent(`figurinha-${Date.now()}.png`),
+            'X-File-Type': match[1] || 'image/png',
+            'X-Media-Kind': 'image',
+          },
+          body: bytes,
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { ok?: boolean; url?: string };
+          if (json.ok && json.url) {
+            finalUrl = json.url;
+          }
+        }
+      }
+    } catch {
+      // Fallback to compressed PNG dataUrl offline
+    } finally {
+      setSaving(false);
+    }
     onSaveSticker({
       id: `stk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       ownerId,
       name: name.trim() || 'Figurinha',
-      dataUrl: previewDataUrl,
+      dataUrl: finalUrl,
       createdAt: Date.now(),
     });
     onClose();
@@ -115,7 +149,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="font-display text-lg font-bold flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-blue-500" />
+              <Sparkles className="w-4 h-4 text-foreground" />
               <span>Criar Figurinha</span>
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -151,7 +185,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="flex flex-col items-center gap-2.5 text-zinc-500 dark:text-zinc-400 hover:text-blue-500 cursor-pointer transition-colors"
+              className="flex flex-col items-center gap-2.5 text-zinc-500 dark:text-zinc-400 hover:text-foreground cursor-pointer transition-colors"
             >
               <div className="w-14 h-14 rounded-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center shadow-sm">
                 <ImageIcon className="w-6 h-6" />
@@ -182,7 +216,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
                   step={0.05}
                   value={zoom}
                   onChange={(e) => setZoom(Number(e.target.value))}
-                  className="w-full accent-blue-600"
+                  className="w-full accent-primary"
                 />
               </div>
             </div>
@@ -204,7 +238,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
                     onClick={() => setFrameStyle(id)}
                     className={`py-2 rounded-full text-xs font-semibold cursor-pointer ${
                       frameStyle === id
-                        ? 'bg-blue-600 text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
                     }`}
                   >
@@ -241,7 +275,7 @@ export const StickerMakerModal: React.FC<StickerMakerModalProps> = ({
           <button
             type="submit"
             disabled={!previewDataUrl}
-            className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-5 py-2 rounded-full bg-primary hover:opacity-90 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
             <span>Salvar figurinha</span>

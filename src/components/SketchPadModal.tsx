@@ -107,7 +107,7 @@ export const SketchPadModal: React.FC<SketchPadModalProps> = ({ onClose, onSendS
     >
       <div className="w-full max-w-lg rounded-[28px] bg-white/95 dark:bg-zinc-900/90 backdrop-blur-2xl border border-white/50 dark:border-white/15 shadow-2xl p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="font-display text-base font-bold">Lousa rápida (iOS Sketch)</h3>
+          <h3 className="font-display text-base font-bold">Lousa rápida</h3>
           <button
             type="button"
             onClick={onClose}
@@ -139,7 +139,7 @@ export const SketchPadModal: React.FC<SketchPadModalProps> = ({ onClose, onSendS
                 aria-label={`Cor ${c}`}
                 style={{ backgroundColor: c }}
                 className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
-                  color === c ? 'border-blue-500 scale-110' : 'border-zinc-400/40'
+                  color === c ? 'border-primary scale-110' : 'border-zinc-400/40'
                 }`}
               />
             ))}
@@ -153,7 +153,7 @@ export const SketchPadModal: React.FC<SketchPadModalProps> = ({ onClose, onSendS
                 onClick={() => setBrushSize(size)}
                 className={`px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
                   brushSize === size
-                    ? 'bg-blue-600 text-white'
+                    ? 'bg-primary text-primary-foreground'
                     : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
                 }`}
               >
@@ -185,7 +185,7 @@ export const SketchPadModal: React.FC<SketchPadModalProps> = ({ onClose, onSendS
           <button
             type="button"
             onClick={handleSend}
-            className="px-5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-5 py-2.5 rounded-full bg-primary hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Enviar desenho</span>
