@@ -503,6 +503,7 @@ interface ChatViewProps {
   pinnedRoomCodes?: string[];
   globalPeers?: PeerNode[];
   globalHostPeerId?: string | null;
+  connectionStatus?: 'connecting' | 'connected' | 'reconnecting';
   latencyMs?: number;
   currentUser: UserProfile;
   profiles: Record<string, UserProfile>;
@@ -605,6 +606,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   allGroups = [],
   pinnedRoomCodes = [],
   globalPeers = [],
+  connectionStatus = 'connected',
   currentUser,
   profiles,
   messages,
@@ -1567,10 +1569,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </h2>
                 <p
                   className={`text-[11px] leading-tight mt-0.5 truncate ${
-                    typingNames.length ? 'text-emerald-500 font-medium' : 'text-muted-foreground'
+                    connectionStatus !== 'connected'
+                      ? 'text-amber-500 font-medium'
+                      : typingNames.length
+                      ? 'text-emerald-500 font-medium'
+                      : 'text-muted-foreground'
                   }`}
                 >
-                  {typingNames.length
+                  {connectionStatus === 'reconnecting'
+                    ? 'Reconectando...'
+                    : connectionStatus === 'connecting'
+                    ? 'Conectando...'
+                    : typingNames.length
                     ? `${typingNames.join(', ')} digitando...`
                     : group.kind === 'dm'
                     ? isPartnerOnline
@@ -2932,8 +2942,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                           readByOthers
                                             ? 'Lida'
                                             : deliveredToOthers
-                                            ? 'Entregue e sincronizada'
-                                            : 'Enviada e salva'
+                                            ? 'Entregue'
+                                            : 'Enviada'
                                         }
                                         className={`inline-flex ${
                                           readByOthers
@@ -3995,9 +4005,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       ? 'Somente administradores enviam mensagens'
                       : slowModeRemaining > 0
                       ? `Modo lento: aguarde ${slowModeRemaining}s...`
-                      : isMobile
-                      ? 'Mensagem...'
-                      : 'Mensagem no Pappo®...'
+                      : 'Mensagem...'
                   }
                   style={{ maxHeight: `${composerVisibility.maxTextareaHeightPx}px` }}
                   className={`flex-1 min-w-0 bg-transparent resize-none border-0 outline-none leading-6 px-1 custom-scroll placeholder:text-muted-foreground text-foreground disabled:opacity-60 ${

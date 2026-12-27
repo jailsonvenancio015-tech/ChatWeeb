@@ -161,6 +161,12 @@ import {
   shouldRunHttpSaveFallback,
 } from './utils/pushNotifications';
 import {
+  compactChatEventForWire,
+  isKeepaliveSafe,
+  pickAdaptiveSyncIntervalMs,
+  shouldTriggerVersionGapSync,
+} from './utils/fastWire';
+import {
   PAPPO_BUBBLE_STYLES_KEY,
   PAPPO_DEFAULT_SETTINGS,
   PAPPO_DEFAULT_SNIPPETS,
@@ -208,6 +214,57 @@ function getOrCreatePeerId(): string {
   } catch {
     return `peer-${Date.now().toString(36)}`;
   }
+}
+
+function areChatMessagesEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.id !== y.id ||
+      x.text !== y.text ||
+      x.timestamp !== y.timestamp ||
+      (x.editedAt || 0) !== (y.editedAt || 0) ||
+      Boolean(x.pinned) !== Boolean(y.pinned) ||
+      (x.starredBy?.length || 0) !== (y.starredBy?.length || 0) ||
+      x.deliveredTo.length !== y.deliveredTo.length ||
+      x.readBy.length !== y.readBy.length ||
+      (x.openedBy?.length || 0) !== (y.openedBy?.length || 0) ||
+      (x.game?.updatedAt || 0) !== (y.game?.updatedAt || 0) ||
+      x.attachments.length !== y.attachments.length
+    ) {
+      return false;
+    }
+    if (x.codeBlock?.code !== y.codeBlock?.code || x.codeBlock?.language !== y.codeBlock?.language) {
+      return false;
+    }
+    const rx = x.reactions || {};
+    const ry = y.reactions || {};
+    const rxKeys = Object.keys(rx);
+    const ryKeys = Object.keys(ry);
+    if (rxKeys.length !== ryKeys.length) return false;
+    for (const k of rxKeys) {
+      const ux = rx[k] || [];
+      const uy = ry[k] || [];
+      if (ux.length !== uy.length) return false;
+      for (let j = 0; j < ux.length; j += 1) {
+        if (ux[j] !== uy[j]) return false;
+      }
+    }
+    if (x.poll || y.poll) {
+      if (JSON.stringify(x.poll) !== JSON.stringify(y.poll)) return false;
+    }
+    if (x.checklist || y.checklist) {
+      if (JSON.stringify(x.checklist) !== JSON.stringify(y.checklist)) return false;
+    }
+    for (let j = 0; j < x.attachments.length; j += 1) {
+      if (x.attachments[j].dataUrl !== y.attachments[j].dataUrl) return false;
+      if (x.attachments[j].transferProgress !== y.attachments[j].transferProgress) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -338,6 +395,7 @@ export default function App() {
   const typingTimersRef = useRef<Record<string, number>>({});
   const pendingGroupSyncRef = useRef<string | null>(null);
   const lastChatSyncAtRef = useRef<number>(0);
+  const roomVersionsRef = useRef<Record<string, number>>({});
 
   const [showGroupAdmin, setShowGroupAdmin] = useState(false);
   const [groupAdminInitialTab, setGroupAdminInitialTab] = useState<GroupStudioTab>('overview');
@@ -1631,21 +1689,37 @@ export default function App() {
       try {
         const token = authTokenRef.current;
         if (!token) return;
-        await fetch('/api/chat/events', {
+        const compacted = compactChatEventForWire(
+          event as unknown as { kind: string },
+          meta?.roomGroup
+        );
+        const bodyJson = JSON.stringify({
+          eventId: meta?.eventId,
+          originPeerId: peerId,
+          event: compacted.event,
+          targetUserIds: meta?.targetUserIds,
+          roomGroup: compacted.roomGroup,
+        });
+        const res = await fetch('/api/chat/events', {
           method: 'POST',
-          keepalive: true,
+          keepalive: isKeepaliveSafe(bodyJson),
           headers: {
             'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            eventId: meta?.eventId,
-            originPeerId: peerId,
-            event,
-            targetUserIds: meta?.targetUserIds,
-            roomGroup: meta?.roomGroup,
-          }),
+          body: bodyJson,
         });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as {
+            roomCode?: string;
+            roomVersion?: number;
+          } | null;
+          if (data?.roomCode && typeof data.roomVersion === 'number' && Number.isFinite(data.roomVersion)) {
+            const code = normalizeRoomCode(data.roomCode) || data.roomCode;
+            const prev = roomVersionsRef.current[code] || 0;
+            roomVersionsRef.current[code] = Math.max(prev, data.roomVersion);
+          }
+        }
       } catch {
         // Offline fallback continues locally via DeviceVault + WS reconnect
       }
@@ -1664,11 +1738,16 @@ export default function App() {
         void postChatEventToServer(event, { ...meta, eventId });
         return;
       }
-      // Guarantee unified send = save + real-time sync even on half-open mobile/iOS sockets:
-      // if server mesh:ack does not arrive within 550ms, persist via idempotent HTTP POST.
+      // Lightweight envelopes ack in ~5-40ms over healthy sockets; if unacked within 350ms
+      // (e.g. half-open mobile socket), persist via idempotent HTTP POST immediately.
       if (eventId && meshRef.current) {
-        void meshRef.current.waitForEventAck(eventId, 550).then((acked) => {
-          if (shouldRunHttpSaveFallback(true, acked)) {
+        void meshRef.current.waitForEventAck(eventId, 350).then((res) => {
+          if (res.acked && res.roomCode && typeof res.roomVersion === 'number') {
+            const code = normalizeRoomCode(res.roomCode) || res.roomCode;
+            const prev = roomVersionsRef.current[code] || 0;
+            roomVersionsRef.current[code] = Math.max(prev, res.roomVersion);
+          }
+          if (shouldRunHttpSaveFallback(true, res.acked)) {
             void postChatEventToServer(event, { ...meta, eventId });
           }
         });
@@ -1875,33 +1954,58 @@ export default function App() {
         groups?: Record<string, GroupConfig>;
         messagesByRoom?: Record<string, ChatMessage[]>;
         deletedMessageIdsByRoom?: Record<string, string[]>;
+        roomVersions?: Record<string, number>;
         profiles?: UserProfile[];
       } | null;
       if (!data?.ok) return;
       lastChatSyncAtRef.current = Date.now();
+      if (data.roomVersions && typeof data.roomVersions === 'object') {
+        for (const [rawCode, ver] of Object.entries(data.roomVersions)) {
+          const code = normalizeRoomCode(rawCode) || rawCode;
+          if (code && typeof ver === 'number' && Number.isFinite(ver)) {
+            roomVersionsRef.current[code] = ver;
+          }
+        }
+      }
       if (Array.isArray(data.profiles) && data.profiles.length > 0) {
         mergeDirectoryProfiles(data.profiles);
       }
       setSnapshot((prev) => {
         if (!prev) return prev;
-        const nextProfiles = { ...prev.profiles };
+        let changed = false;
+        let nextProfiles = prev.profiles;
         for (const prof of data.profiles || []) {
-          if (prof?.id && prof.id !== prev.currentUser.id) {
-            nextProfiles[prof.id] = { ...nextProfiles[prof.id], ...prof };
+          if (!prof?.id || prof.id === prev.currentUser.id) continue;
+          const prevProf = nextProfiles[prof.id];
+          const differs =
+            !prevProf ||
+            Object.entries(prof).some(
+              ([k, v]) => (prevProf as unknown as Record<string, unknown>)[k] !== v
+            );
+          if (differs) {
+            if (nextProfiles === prev.profiles) nextProfiles = { ...prev.profiles };
+            nextProfiles[prof.id] = { ...prevProf, ...prof };
+            changed = true;
           }
         }
-        const nextGroups = { ...prev.groups };
+        let nextGroups = prev.groups;
         for (const [rawCode, grp] of Object.entries(data.groups || {})) {
           const code = normalizeRoomCode(rawCode) || rawCode;
           if (!code || !grp) continue;
-          nextGroups[code] = mergeGroupConfigForUser(
-            nextGroups[code],
+          const prevGrp = nextGroups[code];
+          const mergedGrp = mergeGroupConfigForUser(
+            prevGrp,
             { ...grp, roomCode: code },
             prev.currentUser.id,
             nextProfiles
           );
+          if (!prevGrp || JSON.stringify(prevGrp) !== JSON.stringify(mergedGrp)) {
+            if (nextGroups === prev.groups) nextGroups = { ...prev.groups };
+            nextGroups[code] = mergedGrp;
+            changed = true;
+          }
         }
-        const nextMessagesByRoom = { ...prev.messagesByRoom };
+        let nextMessagesByRoom = prev.messagesByRoom;
         const deletedMap = data.deletedMessageIdsByRoom || {};
         const roomCodesToSync = new Set([
           ...Object.keys(data.messagesByRoom || {}),
@@ -1913,9 +2017,19 @@ export default function App() {
           const serverMsgs = data.messagesByRoom?.[rawCode] || data.messagesByRoom?.[code];
           const deletedIds = deletedMap[rawCode] || deletedMap[code];
           const base = nextMessagesByRoom[code] || [];
-          const merged = Array.isArray(serverMsgs) ? mergeMessageHistory(base, serverMsgs) : base;
-          nextMessagesByRoom[code] = deletedIds ? pruneDeletedMessages(merged, deletedIds) : merged;
+          const merged = Array.isArray(serverMsgs)
+            ? mergeMessageHistory(base, serverMsgs, { authoritativeIncoming: true })
+            : base;
+          const pruned = deletedIds ? pruneDeletedMessages(merged, deletedIds) : merged;
+          if (!areChatMessagesEqual(base, pruned)) {
+            if (nextMessagesByRoom === prev.messagesByRoom) {
+              nextMessagesByRoom = { ...prev.messagesByRoom };
+            }
+            nextMessagesByRoom[code] = pruned;
+            changed = true;
+          }
         }
+        if (!changed) return prev;
         return {
           ...prev,
           profiles: nextProfiles,
@@ -2045,8 +2159,25 @@ export default function App() {
           };
         });
       },
-      onMeshEvent: (ev, _fromPeerId, roomGroup) => {
+      onMeshEvent: (ev, _fromPeerId, roomGroup, roomVersion) => {
         applyMeshEvent(ev, roomGroup);
+        if (typeof roomVersion === 'number' && Number.isFinite(roomVersion)) {
+          const evRec = ev as unknown as Record<string, unknown>;
+          const evMsg = evRec.message as ChatMessage | undefined;
+          const rawCode =
+            roomGroup?.roomCode ||
+            (typeof evRec.roomCode === 'string' ? evRec.roomCode : '') ||
+            evMsg?.roomCode ||
+            '';
+          const verCode = normalizeRoomCode(rawCode) || rawCode;
+          if (verCode) {
+            const prevVer = roomVersionsRef.current[verCode] || 0;
+            if (shouldTriggerVersionGapSync(prevVer, roomVersion)) {
+              void syncServerChatNow(true);
+            }
+            roomVersionsRef.current[verCode] = Math.max(prevVer, roomVersion);
+          }
+        }
         if (ev.kind === 'chat:message') {
           const msg = ev.message as ChatMessage;
           const snap = snapshotRef.current;
@@ -2074,7 +2205,7 @@ export default function App() {
                 messageIds: [msg.id],
                 userId: snap.currentUser.id,
               },
-              { targetUserIds, roomGroup: grp }
+              { targetUserIds }
             );
 
             // Instant OS notification fallback when tab is hidden or user is in another screen
@@ -2122,8 +2253,16 @@ export default function App() {
           }
         }
       },
-      onChatSync: ({ groups, messagesByRoom, deletedMessageIdsByRoom, profiles }) => {
+      onChatSync: ({ groups, messagesByRoom, deletedMessageIdsByRoom, roomVersions, profiles }) => {
         lastChatSyncAtRef.current = Date.now();
+        if (roomVersions && typeof roomVersions === 'object') {
+          for (const [rawCode, ver] of Object.entries(roomVersions)) {
+            const code = normalizeRoomCode(rawCode) || rawCode;
+            if (code && typeof ver === 'number' && Number.isFinite(ver)) {
+              roomVersionsRef.current[code] = ver;
+            }
+          }
+        }
         if (Array.isArray(profiles) && profiles.length > 0) {
           mergeDirectoryProfiles(profiles);
         }
@@ -2158,7 +2297,9 @@ export default function App() {
             const serverMsgs = messagesByRoom?.[rawCode] || messagesByRoom?.[code];
             const deletedIds = deletedMap[rawCode] || deletedMap[code];
             const base = nextMessagesByRoom[code] || [];
-            const merged = Array.isArray(serverMsgs) ? mergeMessageHistory(base, serverMsgs) : base;
+            const merged = Array.isArray(serverMsgs)
+              ? mergeMessageHistory(base, serverMsgs, { authoritativeIncoming: true })
+              : base;
             nextMessagesByRoom[code] = deletedIds ? pruneDeletedMessages(merged, deletedIds) : merged;
           }
           return {
@@ -2495,7 +2636,6 @@ export default function App() {
       onConnectionStatus: (status) => {
         setConnectionStatus(status);
         if (status === 'connected') {
-          void syncServerFeed();
           const pendingCode = pendingGroupSyncRef.current;
           if (pendingCode) {
             const grp = snapshotRef.current?.groups[pendingCode];
@@ -2507,7 +2647,7 @@ export default function App() {
         }
       },
       onConnected: () => {
-        void syncServerChatNow();
+        void syncServerChatNow(false);
         void syncServerFeed();
       },
       onFileCodeChunk: (chunk) => {
@@ -2777,13 +2917,12 @@ export default function App() {
     void syncServerChatNow();
   }, [hasEnteredApp, authToken, syncServerFeed, syncServerChatNow]);
 
-  // Immediate WS health recovery & feed/chat refresh on tab wake, pageshow, focus, or reconnect
+  // Immediate WS health recovery & lightweight chat refresh on tab wake, focus, or reconnect
   useEffect(() => {
     if (!hasEnteredApp) return;
     const handleRecover = () => {
-      meshRef.current?.ensureConnected();
-      void syncServerChatNow(true);
-      void syncServerFeed();
+      meshRef.current?.ensureConnected({ skipSync: true });
+      void syncServerChatNow(false);
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -2800,18 +2939,21 @@ export default function App() {
       window.removeEventListener('online', handleRecover);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [hasEnteredApp, syncServerChatNow, syncServerFeed]);
+  }, [hasEnteredApp, syncServerChatNow]);
 
-  // Continuous background /api/chat/sync safety net (paused while hidden to save mobile battery/data)
+  // Adaptive safety-net sync: calm when WS is connected, fast only while disconnected
   useEffect(() => {
     if (!hasEnteredApp || !authToken) return;
-    const intervalMs = activeSection === 'chat' ? 3500 : 9000;
+    const intervalMs = pickAdaptiveSyncIntervalMs(
+      connectionStatus === 'connected',
+      activeSection === 'chat'
+    );
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
-      void syncServerChatNow();
+      void syncServerChatNow(false);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [hasEnteredApp, activeSection, authToken, syncServerChatNow]);
+  }, [hasEnteredApp, activeSection, authToken, connectionStatus, syncServerChatNow]);
 
   const neuralTopologyPlan = useMemo(
     () =>
@@ -5833,6 +5975,7 @@ export default function App() {
               pinnedRoomCodes={pinnedRoomCodes}
               globalPeers={globalPeers}
               globalHostPeerId={globalHostPeerId}
+              connectionStatus={connectionStatus}
               latencyMs={latencyMs}
               currentUser={snapshot.currentUser}
               profiles={snapshot.profiles}

@@ -515,12 +515,15 @@ export function applyChatEventToMessages(
       const nextUsers = exists
         ? currentUsers.filter((id) => id !== userId)
         : [...currentUsers, userId];
+      const nextReactions: Record<string, string[]> = { ...m.reactions };
+      if (nextUsers.length === 0) {
+        delete nextReactions[emoji];
+      } else {
+        nextReactions[emoji] = nextUsers;
+      }
       return {
         ...m,
-        reactions: {
-          ...m.reactions,
-          [emoji]: nextUsers,
-        },
+        reactions: nextReactions,
       };
     });
   }
@@ -934,8 +937,10 @@ export function applyHostElection(
 
 export function mergeMessageHistory(
   localMessages: ChatMessage[],
-  incomingMessages: ChatMessage[]
+  incomingMessages: ChatMessage[],
+  options?: { authoritativeIncoming?: boolean }
 ): ChatMessage[] {
+  const authoritative = Boolean(options?.authoritativeIncoming);
   const byId = new Map<string, ChatMessage>();
 
   for (const msg of localMessages) {
@@ -986,17 +991,32 @@ export function mergeMessageHistory(
           : msg.attachments?.length
           ? msg.attachments
           : existing.attachments;
+
+      const existingEditedAt = typeof existing.editedAt === 'number' ? existing.editedAt : 0;
+      const incomingEditedAt = typeof msg.editedAt === 'number' ? msg.editedAt : 0;
+      const keepExistingEdit = existingEditedAt > incomingEditedAt;
+
+      const mergedReactions = authoritative
+        ? msg.reactions || {}
+        : Object.keys(msg.reactions || {}).length >= Object.keys(existing.reactions || {}).length
+        ? msg.reactions
+        : existing.reactions;
+
       byId.set(msg.id, {
         ...existing,
         ...msg,
+        ...(keepExistingEdit
+          ? {
+              text: existing.text,
+              editedAt: existing.editedAt,
+              codeBlock: existing.codeBlock,
+            }
+          : {}),
         attachments: mergedAttachments,
         ...(latestGame ? { game: latestGame } : {}),
         deliveredTo: mergedDelivered,
         readBy: mergedRead,
-        reactions:
-          Object.keys(msg.reactions).length >= Object.keys(existing.reactions).length
-            ? msg.reactions
-            : existing.reactions,
+        reactions: mergedReactions,
       });
     }
   }

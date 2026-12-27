@@ -33,6 +33,7 @@ import {
   DEFAULT_CODE_CHUNK_SIZE,
   type FileCodeChunk,
 } from '../utils/fileCodeEngine';
+import { compactChatEventForWire } from '../utils/fastWire';
 
 export interface IncomingFileCodeChunk extends FileCodeChunk {
   roomCode?: string;
@@ -121,6 +122,7 @@ export interface RealtimeCallbacks {
     groups: Record<string, GroupConfig>;
     messagesByRoom: Record<string, ChatMessage[]>;
     deletedMessageIdsByRoom?: Record<string, string[]>;
+    roomVersions?: Record<string, number>;
     profiles?: UserProfile[];
   }) => void;
   onHostMigrated: (info: {
@@ -129,7 +131,12 @@ export interface RealtimeCallbacks {
     newHostName: string;
     peers: PeerNode[];
   }) => void;
-  onMeshEvent: (event: MeshEventPayload, fromPeerId: string, roomGroup?: GroupConfig) => void;
+  onMeshEvent: (
+    event: MeshEventPayload,
+    fromPeerId: string,
+    roomGroup?: GroupConfig,
+    roomVersion?: number
+  ) => void;
   onSyncRequested: (requesterPeerId: string) => void;
   onSyncSnapshot: (payload: unknown) => void;
   onTyping: (userId: string, userName: string, isTyping: boolean, roomCode?: string) => void;
@@ -238,7 +245,7 @@ export class RealtimeMeshClient {
   private preferWifiP2P = true;
   private lastOptimizedAt = Date.now();
   private pendingEvents: string[] = [];
-  private ackWaiters = new Map<string, () => void>();
+  private ackWaiters = new Map<string, (info: { roomCode?: string; roomVersion?: number }) => void>();
   private seenEventIds = new Set<string>();
   private disposed = false;
   private awaitingPongSince: number | null = null;
@@ -530,7 +537,7 @@ export class RealtimeMeshClient {
     }
   }
 
-  public ensureConnected(): void {
+  public ensureConnected(options?: { skipSync?: boolean }): void {
     if (this.disposed || !this.currentUser) return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
       if (this.reconnectTimer) {
@@ -568,6 +575,7 @@ export class RealtimeMeshClient {
             type: 'user:subscribe',
             token: this.authToken,
             userId: this.currentUser.id,
+            skipSync: Boolean(options?.skipSync),
           })
         );
       }
@@ -664,22 +672,25 @@ export class RealtimeMeshClient {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
-  public waitForEventAck(eventId: string, timeoutMs = 550): Promise<boolean> {
+  public waitForEventAck(
+    eventId: string,
+    timeoutMs = 350
+  ): Promise<{ acked: boolean; roomCode?: string; roomVersion?: number }> {
     if (!eventId || !this.isConnected()) {
-      return Promise.resolve(false);
+      return Promise.resolve({ acked: false });
     }
     return new Promise((resolve) => {
       let settled = false;
-      const done = (acked: boolean) => {
+      const done = (result: { acked: boolean; roomCode?: string; roomVersion?: number }) => {
         if (settled) return;
         settled = true;
         this.ackWaiters.delete(eventId);
-        resolve(acked);
+        resolve(result);
       };
-      const timer = window.setTimeout(() => done(false), timeoutMs);
-      this.ackWaiters.set(eventId, () => {
+      const timer = window.setTimeout(() => done({ acked: false }), timeoutMs);
+      this.ackWaiters.set(eventId, (info) => {
         window.clearTimeout(timer);
-        done(true);
+        done({ acked: true, roomCode: info.roomCode, roomVersion: info.roomVersion });
       });
     });
   }
@@ -690,12 +701,16 @@ export class RealtimeMeshClient {
   ): string {
     const eventId =
       meta?.eventId || `ev-${this.peerId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const compacted = compactChatEventForWire(
+      event as unknown as { kind: string },
+      meta?.roomGroup as GroupConfig | undefined
+    );
     const envelope = {
       type: 'mesh:event',
       eventId,
-      event,
+      event: compacted.event,
       targetUserIds: meta?.targetUserIds,
-      roomGroup: meta?.roomGroup,
+      roomGroup: compacted.roomGroup,
       timestamp: Date.now(),
     };
 
@@ -1305,20 +1320,7 @@ export class RealtimeMeshClient {
         );
       }
 
-      ws.send(
-        JSON.stringify({
-          type: 'directory:register',
-          profile: this.currentUser,
-        })
-      );
-
-      this.sendGlobalRegister(ws, this.currentUser);
-
-      if (this.roomCode) {
-        this.sendJoinPacket(ws, this.roomCode, this.currentUser);
-      }
-
-      // Flush buffered offline/reconnecting outbound events
+      // Flush buffered outbound chat events FIRST so queued messages deliver immediately
       while (this.pendingEvents.length > 0 && ws.readyState === WebSocket.OPEN) {
         const queued = this.pendingEvents.shift();
         if (queued) {
@@ -1331,6 +1333,19 @@ export class RealtimeMeshClient {
         }
       }
       this.persistPendingEvents();
+
+      if (this.roomCode) {
+        this.sendJoinPacket(ws, this.roomCode, this.currentUser);
+      }
+
+      ws.send(
+        JSON.stringify({
+          type: 'directory:register',
+          profile: this.currentUser,
+        })
+      );
+
+      this.sendGlobalRegister(ws, this.currentUser);
 
       this.restartPingLoop();
       this.callbacks.onConnected?.();
@@ -1361,7 +1376,12 @@ export class RealtimeMeshClient {
         const ackEventId = typeof data.eventId === 'string' ? data.eventId : '';
         if (ackEventId) {
           const resolveAck = this.ackWaiters.get(ackEventId);
-          if (resolveAck) resolveAck();
+          if (resolveAck) {
+            resolveAck({
+              roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
+              roomVersion: typeof data.roomVersion === 'number' ? data.roomVersion : undefined,
+            });
+          }
         }
         return;
       }
@@ -1413,7 +1433,8 @@ export class RealtimeMeshClient {
           this.callbacks.onMeshEvent(
             data.event as MeshEventPayload,
             'server-push',
-            data.roomGroup as GroupConfig | undefined
+            data.roomGroup as GroupConfig | undefined,
+            typeof data.roomVersion === 'number' ? data.roomVersion : undefined
           );
         }
         return;
@@ -1426,6 +1447,10 @@ export class RealtimeMeshClient {
           deletedMessageIdsByRoom:
             data.deletedMessageIdsByRoom && typeof data.deletedMessageIdsByRoom === 'object'
               ? (data.deletedMessageIdsByRoom as Record<string, string[]>)
+              : undefined,
+          roomVersions:
+            data.roomVersions && typeof data.roomVersions === 'object'
+              ? (data.roomVersions as Record<string, number>)
               : undefined,
           profiles: Array.isArray(data.profiles) ? (data.profiles as UserProfile[]) : undefined,
         });
@@ -1512,7 +1537,8 @@ export class RealtimeMeshClient {
         this.callbacks.onMeshEvent(
           data.event as MeshEventPayload,
           String(data.fromPeerId || ''),
-          data.roomGroup as GroupConfig | undefined
+          data.roomGroup as GroupConfig | undefined,
+          typeof data.roomVersion === 'number' ? data.roomVersion : undefined
         );
         return;
       }

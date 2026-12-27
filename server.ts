@@ -68,6 +68,29 @@ import type {
   StoryItem,
   UserProfile,
 } from './src/types/app.ts';
+import { isSqlConfigured } from './src/db/index.ts';
+import {
+  deleteAccountInDb,
+  deleteFollowInDb,
+  deleteMessageInDb,
+  deletePostInDb,
+  deleteSessionInDb,
+  deleteStoryInDb,
+  hashSessionToken,
+  loadAllFromCloudSql,
+  upsertAccountInDb,
+  upsertFollowInDb,
+  upsertGroupInDb,
+  upsertMessageInDb,
+  upsertNotificationsInDb,
+  upsertPostInDb,
+  upsertPushSubscriptionsInDb,
+  upsertSessionInDb,
+  upsertStoryInDb,
+} from './src/db/store.ts';
+import { findAccountByFirebaseUid, getOrCreateFirebaseUser } from './src/db/users.ts';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { registerCloudRoutes } from './src/server/cloudRoutes.ts';
 
 interface RoomPeerEntry {
   ws: WebSocket;
@@ -304,14 +327,256 @@ const notificationsByUser = new Map<string, NotificationItem[]>();
 const serverGroups = new Map<string, GroupConfig>();
 const serverMessagesByRoom = new Map<string, ChatMessage[]>();
 const deletedMessageIdsByRoom = new Map<string, string[]>();
+const roomVersionByCode = new Map<string, number>();
+
+function getRoomVersion(roomCode: string): number {
+  return roomVersionByCode.get(roomCode) || 0;
+}
+
+function bumpRoomVersion(roomCode: string): number {
+  const next = (roomVersionByCode.get(roomCode) || 0) + 1;
+  roomVersionByCode.set(roomCode, next);
+  return next;
+}
+
 const pushSubscriptionsByUser = new Map<string, StoredPushSubscription[]>();
 const sessions = new Map<string, { userId: string; createdAt: number }>();
+const sessionsByHash = new Map<string, { userId: string; createdAt: number }>();
 const userSockets = new Map<string, Set<WebSocket>>();
 const socketPeerIds = new WeakMap<WebSocket, string>();
 const seenServerEventIds = new Set<string>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistInFlight = false;
 let persistQueuedAgain = false;
+let cloudSqlHydrationPromise: Promise<void> | null = null;
+
+function logDbWriteError(label: string, err: unknown): void {
+  console.error(`[CloudSQL] ${label}:`, err instanceof Error ? err.message : err);
+}
+
+function getSessionByToken(
+  token: string | null | undefined
+): { userId: string; createdAt: number } | undefined {
+  if (!token) return undefined;
+  const direct = sessions.get(token);
+  if (direct) return direct;
+  return sessionsByHash.get(hashSessionToken(token));
+}
+
+function setSessionRecord(token: string, userId: string, createdAt: number): void {
+  const rec = { userId, createdAt };
+  sessions.set(token, rec);
+  sessionsByHash.set(hashSessionToken(token), rec);
+  void upsertSessionInDb(token, userId, createdAt).catch((err) =>
+    logDbWriteError('session upsert', err)
+  );
+}
+
+function deleteSessionsForUser(userId: string): void {
+  for (const [tok, sess] of sessions.entries()) {
+    if (sess.userId === userId) {
+      sessions.delete(tok);
+      void deleteSessionInDb(tok).catch((err) => logDbWriteError('session delete', err));
+    }
+  }
+  for (const [hash, sess] of sessionsByHash.entries()) {
+    if (sess.userId === userId) {
+      sessionsByHash.delete(hash);
+    }
+  }
+}
+
+function syncAccountToDb(acc: StoredAccount): void {
+  const packedSettings: Record<string, unknown> = {
+    ...(acc.settings || {}),
+    __stickers: Array.isArray(acc.stickers) ? acc.stickers : [],
+    __likedPostIds: Array.isArray(acc.likedPostIds) ? acc.likedPostIds : [],
+  };
+  void upsertAccountInDb({
+    userId: acc.userId,
+    handle: acc.usernameLower || acc.profile.handle.toLowerCase(),
+    appId: acc.profile.appId,
+    profile: acc.profile,
+    settings: packedSettings,
+    passwordHash: acc.passwordHash,
+    passwordSalt: acc.passwordSalt,
+    createdAt: acc.createdAt,
+    updatedAt: acc.updatedAt,
+  }).catch((err) => logDbWriteError('account upsert', err));
+}
+
+function syncGroupToDb(roomCode: string): void {
+  const cfg = serverGroups.get(roomCode);
+  if (!cfg) return;
+  void upsertGroupInDb({
+    roomCode,
+    config: cfg,
+    version: getRoomVersion(roomCode),
+    deletedMessageIds: deletedMessageIdsByRoom.get(roomCode) || [],
+  }).catch((err) => logDbWriteError('group upsert', err));
+}
+
+function syncChatEventToDb(
+  roomCode: string,
+  evKind: string,
+  innerEvent: Record<string, unknown>,
+  prevMsgs: ChatMessage[],
+  nextMsgs: ChatMessage[]
+): void {
+  syncGroupToDb(roomCode);
+  if (evKind === 'group:config') return;
+  if (evKind === 'chat:delete' && typeof innerEvent.messageId === 'string' && innerEvent.messageId) {
+    void deleteMessageInDb(innerEvent.messageId).catch((err) =>
+      logDbWriteError('message delete', err)
+    );
+    return;
+  }
+  const prevById = new Map<string, ChatMessage>();
+  for (const m of prevMsgs) {
+    if (m?.id) prevById.set(m.id, m);
+  }
+  for (const msg of nextMsgs) {
+    if (!msg?.id) continue;
+    const prev = prevById.get(msg.id);
+    if (!prev || prev !== msg) {
+      void upsertMessageInDb(roomCode, msg).catch((err) =>
+        logDbWriteError('message upsert', err)
+      );
+    }
+  }
+}
+
+function syncNotificationsToDb(userId: string): void {
+  const items = notificationsByUser.get(userId) || [];
+  void upsertNotificationsInDb(userId, items).catch((err) =>
+    logDbWriteError('notifications upsert', err)
+  );
+}
+
+function syncPushSubscriptionsToDb(userId: string): void {
+  const items = pushSubscriptionsByUser.get(userId) || [];
+  void upsertPushSubscriptionsInDb(userId, items).catch((err) =>
+    logDbWriteError('push subscriptions upsert', err)
+  );
+}
+
+function ensureCloudSqlHydrated(): Promise<void> {
+  if (!isSqlConfigured()) return Promise.resolve();
+  if (cloudSqlHydrationPromise) return cloudSqlHydrationPromise;
+  cloudSqlHydrationPromise = (async () => {
+    try {
+      const hydrated = await loadAllFromCloudSql();
+      if (!hydrated) return;
+
+      for (const accRow of hydrated.accounts) {
+        const rawSettings = { ...(accRow.settings || {}) };
+        const rawStickers = Array.isArray(rawSettings.__stickers)
+          ? (rawSettings.__stickers as StickerItem[])
+          : [];
+        const rawLiked = Array.isArray(rawSettings.__likedPostIds)
+          ? (rawSettings.__likedPostIds as string[])
+          : [];
+        delete rawSettings.__stickers;
+        delete rawSettings.__likedPostIds;
+
+        const existing = accountsById.get(accRow.userId);
+        if (existing && existing.updatedAt > accRow.updatedAt) continue;
+
+        const stored: StoredAccount = {
+          userId: accRow.userId,
+          usernameLower: accRow.handle || accRow.profile.handle.toLowerCase(),
+          passwordSalt: accRow.passwordSalt,
+          passwordHash: accRow.passwordHash,
+          profile: accRow.profile,
+          stickers: rawStickers,
+          likedPostIds: rawLiked,
+          settings: rawSettings as Partial<AccountSettings>,
+          createdAt: accRow.createdAt,
+          updatedAt: accRow.updatedAt,
+        };
+        accountsById.set(stored.userId, stored);
+        globalDirectory.set(stored.profile.id, stored.profile);
+      }
+
+      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      for (const s of hydrated.sessions) {
+        if (s.createdAt > cutoff && accountsById.has(s.userId)) {
+          sessionsByHash.set(s.tokenHash, { userId: s.userId, createdAt: s.createdAt });
+        }
+      }
+
+      for (const grp of hydrated.groups) {
+        const code = normalizeRoomCode(grp.roomCode);
+        if (!code) continue;
+        const currentVer = roomVersionByCode.get(code) || 0;
+        if (grp.version >= currentVer || !serverGroups.has(code)) {
+          serverGroups.set(code, { ...grp.config, roomCode: code });
+          roomVersionByCode.set(code, Math.max(currentVer, grp.version));
+        }
+        if (grp.deletedMessageIds.length > 0) {
+          const merged = Array.from(
+            new Set([...(deletedMessageIdsByRoom.get(code) || []), ...grp.deletedMessageIds])
+          ).slice(-250);
+          deletedMessageIdsByRoom.set(code, merged);
+        }
+      }
+
+      for (const [rawCode, msgs] of hydrated.messagesByRoom.entries()) {
+        const code = normalizeRoomCode(rawCode);
+        if (!code) continue;
+        const deleted = new Set(deletedMessageIdsByRoom.get(code) || []);
+        const byId = new Map<string, ChatMessage>();
+        for (const m of msgs) {
+          if (m?.id && !deleted.has(m.id)) byId.set(m.id, m);
+        }
+        for (const m of serverMessagesByRoom.get(code) || []) {
+          if (m?.id && !deleted.has(m.id)) byId.set(m.id, m);
+        }
+        const merged = Array.from(byId.values()).sort((a, b) => a.timestamp - b.timestamp);
+        serverMessagesByRoom.set(code, merged);
+      }
+
+      for (const post of hydrated.posts) {
+        if (post?.id && accountsById.has(post.authorId) && !postsById.has(post.id)) {
+          postsById.set(post.id, post);
+        }
+      }
+
+      const now = Date.now();
+      for (const story of hydrated.stories) {
+        if (story?.id && accountsById.has(story.authorId) && isStoryActive(story, now) && !storiesById.has(story.id)) {
+          storiesById.set(story.id, story);
+        }
+      }
+
+      const followKeys = new Set(followRelations.map((r) => `${r.fromUserId}:${r.toUserId}`));
+      for (const rel of hydrated.followRelations) {
+        const key = `${rel.fromUserId}:${rel.toUserId}`;
+        if (!followKeys.has(key)) {
+          followRelations.push(rel);
+          followKeys.add(key);
+        }
+      }
+      rebuildFollowerCounts();
+
+      for (const [uid, items] of hydrated.notificationsByUser.entries()) {
+        if (!notificationsByUser.has(uid) && items.length > 0) {
+          notificationsByUser.set(uid, items.slice(0, 100));
+        }
+      }
+
+      for (const [uid, items] of hydrated.pushSubscriptionsByUser.entries()) {
+        const valid = items.filter((s) => isValidPushSubscriptionRecord(s));
+        if (!pushSubscriptionsByUser.has(uid) && valid.length > 0) {
+          pushSubscriptionsByUser.set(uid, valid.slice(-8) as StoredPushSubscription[]);
+        }
+      }
+    } catch (err) {
+      logDbWriteError('lazy hydration', err);
+    }
+  })();
+  return cloudSqlHydrationPromise;
+}
 
 async function sendWebPushToUser(
   userId: string,
@@ -348,6 +613,7 @@ async function sendWebPushToUser(
     );
     if (remaining.length > 0) pushSubscriptionsByUser.set(userId, remaining);
     else pushSubscriptionsByUser.delete(userId);
+    syncPushSubscriptionsToDb(userId);
     persistStore();
   }
   return sentCount;
@@ -560,6 +826,7 @@ function buildStorePayloadJson(): string {
 }
 
 async function flushStoreAsync(): Promise<void> {
+  if (isSqlConfigured()) return;
   if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) return;
   if (persistInFlight) {
     persistQueuedAgain = true;
@@ -586,6 +853,7 @@ async function flushStoreAsync(): Promise<void> {
 }
 
 function schedulePersistStore(): void {
+  if (isSqlConfigured()) return;
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
@@ -594,10 +862,12 @@ function schedulePersistStore(): void {
 }
 
 function persistStore(): void {
+  if (isSqlConfigured()) return;
   schedulePersistStore();
 }
 
 function flushStoreSync(): void {
+  if (isSqlConfigured()) return;
   try {
     if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) return;
     if (!fs.existsSync(DATA_DIR)) {
@@ -751,6 +1021,7 @@ function addAndPushNotification(
   const prev = notificationsByUser.get(targetUserId) || [];
   const next = [item, ...prev].slice(0, 100);
   notificationsByUser.set(targetUserId, next);
+  syncNotificationsToDb(targetUserId);
   pushSocialEventToUser(targetUserId, { kind: 'social:notification', notification: item });
   return item;
 }
@@ -829,17 +1100,20 @@ function getChatSyncForUser(userId: string): {
   groups: Record<string, GroupConfig>;
   messagesByRoom: Record<string, ChatMessage[]>;
   deletedMessageIdsByRoom: Record<string, string[]>;
+  roomVersions: Record<string, number>;
   profiles: UserProfile[];
 } {
   const groups: Record<string, GroupConfig> = {};
   const messagesByRoom: Record<string, ChatMessage[]> = {};
   const deletedIdsMap: Record<string, string[]> = {};
+  const roomVersions: Record<string, number> = {};
   const participantIds = new Set<string>();
   const profilesRec = getAllProfilesRecord();
 
   for (const [code, grp] of serverGroups.entries()) {
     if (!userHasAccessToGroup(grp, userId)) continue;
     groups[code] = grp;
+    roomVersions[code] = getRoomVersion(code);
     const msgs = serverMessagesByRoom.get(code);
     if (msgs && msgs.length > 0) {
       messagesByRoom[code] = msgs;
@@ -858,6 +1132,7 @@ function getChatSyncForUser(userId: string): {
     if (messagesByRoom[code]) continue;
     if (msgs.some((m) => m.senderId === userId)) {
       messagesByRoom[code] = msgs;
+      roomVersions[code] = getRoomVersion(code);
       const delIds = deletedMessageIdsByRoom.get(code);
       if (delIds && delIds.length > 0) {
         deletedIdsMap[code] = delIds;
@@ -869,7 +1144,40 @@ function getChatSyncForUser(userId: string): {
   for (const uid of participantIds) {
     if (profilesRec[uid]) profiles.push(profilesRec[uid]);
   }
-  return { groups, messagesByRoom, deletedMessageIdsByRoom: deletedIdsMap, profiles };
+  return { groups, messagesByRoom, deletedMessageIdsByRoom: deletedIdsMap, roomVersions, profiles };
+}
+
+function isInlineDataUrlServer(url: unknown): boolean {
+  return typeof url === 'string' && url.trim().toLowerCase().startsWith('data:');
+}
+
+function stripGroupImagesForEcho(group?: GroupConfig | null): GroupConfig | undefined {
+  if (!group) return undefined;
+  const copy: GroupConfig = { ...group };
+  if (isInlineDataUrlServer(copy.avatarUrl)) {
+    delete (copy as Partial<GroupConfig>).avatarUrl;
+  }
+  if (isInlineDataUrlServer(copy.coverUrl)) {
+    delete (copy as Partial<GroupConfig>).coverUrl;
+  }
+  if (copy.customWallpaper && isInlineDataUrlServer(copy.customWallpaper.image)) {
+    delete (copy as Partial<GroupConfig>).customWallpaper;
+  }
+  return copy;
+}
+
+function stripEventMediaForEcho(evKind: string, event: Record<string, unknown>): Record<string, unknown> {
+  if (evKind !== 'chat:message' || !event.message || typeof event.message !== 'object') {
+    return event;
+  }
+  const msg = event.message as ChatMessage;
+  if (!isInlineDataUrlServer(msg.senderAvatar)) {
+    return event;
+  }
+  return {
+    ...event,
+    message: { ...msg, senderAvatar: '' },
+  };
 }
 
 function sendChatSyncToSocket(ws: WebSocket, userId: string): void {
@@ -881,6 +1189,7 @@ function sendChatSyncToSocket(ws: WebSocket, userId: string): void {
       groups: sync.groups,
       messagesByRoom: sync.messagesByRoom,
       deletedMessageIdsByRoom: sync.deletedMessageIdsByRoom,
+      roomVersions: sync.roomVersions,
       profiles: sync.profiles,
     })
   );
@@ -1469,6 +1778,14 @@ async function startServer() {
 
   const app = express();
 
+  app.use('/api', (req, _res, next) => {
+    if (req.path === '/health') return next();
+    void ensureCloudSqlHydrated().then(
+      () => next(),
+      () => next()
+    );
+  });
+
   const MIME_TO_EXT: Record<string, string> = {
     'video/mp4': 'mp4',
     'video/webm': 'webm',
@@ -1680,6 +1997,60 @@ async function startServer() {
 
   app.use(express.json({ limit: '45mb' }));
 
+  app.post('/api/auth/firebase-sync', requireAuth, async (req: AuthRequest, res) => {
+    const uid = req.user?.uid;
+    const email = req.user?.email;
+    if (!uid || !email) {
+      res.status(400).json({ error: 'Token Firebase inválido: uid e email são obrigatórios.' });
+      return;
+    }
+    try {
+      await ensureCloudSqlHydrated();
+      const firebaseUser = await getOrCreateFirebaseUser({
+        uid,
+        email,
+        displayName: typeof req.user?.name === 'string' ? req.user.name : null,
+        photoUrl: typeof req.user?.picture === 'string' ? req.user.picture : null,
+      });
+      const linked = await findAccountByFirebaseUid(uid);
+      res.json({
+        ok: true,
+        firebaseUser,
+        linkedUserId: linked?.userId ?? null,
+      });
+    } catch (error) {
+      console.error('Error syncing Firebase user:', error);
+      res.status(500).json({ error: 'Database query failed. Please try again later.' });
+    }
+  });
+
+  app.get('/api/auth/firebase-me', requireAuth, (req: AuthRequest, res) => {
+    res.json({
+      ok: true,
+      uid: req.user?.uid ?? null,
+      email: req.user?.email ?? null,
+      name: typeof req.user?.name === 'string' ? req.user.name : null,
+    });
+  });
+
+  registerCloudRoutes(app, {
+    cloudDir: path.resolve(DATA_DIR, 'cloud'),
+    getAuthenticatedUserId: (req) => {
+      const token = extractBearerToken(req as express.Request);
+      return getSessionByToken(token)?.userId ?? null;
+    },
+    getAllProfiles: () => Object.values(getAllProfilesRecord()),
+    getProfileById: (uid) => {
+      const acc = accountsById.get(uid);
+      if (acc?.profile) return enrichProfile(acc.profile);
+      const dir = globalDirectory.get(uid);
+      return dir ? enrichProfile(dir) : undefined;
+    },
+    notifyUserUpdated: (uid) => {
+      pushSocialEventToUser(uid, { kind: 'cloud:updated', timestamp: Date.now() });
+    },
+  });
+
   app.get('/api/media-code/:transferId', async (req, res) => {
     const transferId = String(req.params.transferId || '').trim();
     const filePath = getSafeMediaPath(transferId);
@@ -1756,7 +2127,7 @@ async function startServer() {
 
   app.post('/api/push/subscribe', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -1775,13 +2146,14 @@ async function startServer() {
       updatedAt: Date.now(),
     });
     pushSubscriptionsByUser.set(session.userId, list.slice(-8));
+    syncPushSubscriptionsToDb(session.userId);
     persistStore();
     res.json({ ok: true, count: pushSubscriptionsByUser.get(session.userId)?.length || 0 });
   });
 
   app.post('/api/push/unsubscribe', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -1793,6 +2165,7 @@ async function startServer() {
       );
       if (remaining.length > 0) pushSubscriptionsByUser.set(session.userId, remaining);
       else pushSubscriptionsByUser.delete(session.userId);
+      syncPushSubscriptionsToDb(session.userId);
       persistStore();
     }
     res.json({ ok: true });
@@ -1800,7 +2173,7 @@ async function startServer() {
 
   app.post('/api/push/test', async (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2032,11 +2405,12 @@ async function startServer() {
       };
       accountsById.set(account.userId, account);
       globalDirectory.set(profile.id, profile);
+      syncAccountToDb(account);
       persistStore();
       broadcastProfileUpdate(profile);
 
       const token = crypto.randomBytes(32).toString('hex');
-      sessions.set(token, { userId: account.userId, createdAt: now });
+      setSessionRecord(token, account.userId, now);
       persistStore();
 
       res.status(201).json({
@@ -2078,7 +2452,7 @@ async function startServer() {
     }
 
     const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, { userId: account.userId, createdAt: Date.now() });
+    setSessionRecord(token, account.userId, Date.now());
     persistStore();
 
     res.json({
@@ -2090,7 +2464,7 @@ async function startServer() {
 
   app.get('/api/auth/me', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
       return;
@@ -2105,7 +2479,7 @@ async function startServer() {
 
   app.post('/api/auth/password', async (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
       return;
@@ -2141,13 +2515,14 @@ async function startServer() {
     account.passwordHash = hash;
     account.updatedAt = Date.now();
     accountsById.set(account.userId, account);
+    syncAccountToDb(account);
     persistStore();
     res.json({ ok: true });
   });
 
   app.put('/api/auth/account', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
       return;
@@ -2328,6 +2703,7 @@ async function startServer() {
 
     account.updatedAt = Date.now();
     accountsById.set(account.userId, account);
+    syncAccountToDb(account);
     persistStore();
 
     res.json({ ok: true, account: sanitizeAccountForClient(account) });
@@ -2335,7 +2711,7 @@ async function startServer() {
 
   app.delete('/api/auth/account', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
       return;
@@ -2345,20 +2721,29 @@ async function startServer() {
     globalDirectory.delete(uid);
     notificationsByUser.delete(uid);
     for (const [pid, post] of postsById.entries()) {
-      if (post.authorId === uid) postsById.delete(pid);
+      if (post.authorId === uid) {
+        postsById.delete(pid);
+        void deletePostInDb(pid).catch((err) => logDbWriteError('post delete', err));
+      }
     }
     for (const [sid, story] of storiesById.entries()) {
-      if (story.authorId === uid) storiesById.delete(sid);
+      if (story.authorId === uid) {
+        storiesById.delete(sid);
+        void deleteStoryInDb(sid).catch((err) => logDbWriteError('story delete', err));
+      }
     }
     for (let i = followRelations.length - 1; i >= 0; i -= 1) {
       if (followRelations[i].fromUserId === uid || followRelations[i].toUserId === uid) {
+        const rel = followRelations[i];
         followRelations.splice(i, 1);
+        void deleteFollowInDb(rel.fromUserId, rel.toUserId).catch((err) =>
+          logDbWriteError('follow delete', err)
+        );
       }
     }
     rebuildFollowerCounts();
-    for (const [tok, sess] of sessions.entries()) {
-      if (sess.userId === uid) sessions.delete(tok);
-    }
+    deleteSessionsForUser(uid);
+    void deleteAccountInDb(uid).catch((err) => logDbWriteError('account delete', err));
     persistStore();
     res.json({ ok: true });
   });
@@ -2366,7 +2751,7 @@ async function startServer() {
   // Real-time social feed respecting follow & privacy rules (+ optional cursor pagination)
   app.get('/api/feed', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2421,7 +2806,7 @@ async function startServer() {
 
   app.get('/api/chat/sync', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2432,6 +2817,7 @@ async function startServer() {
       groups: sync.groups,
       messagesByRoom: sync.messagesByRoom,
       deletedMessageIdsByRoom: sync.deletedMessageIdsByRoom,
+      roomVersions: sync.roomVersions,
       profiles: sync.profiles,
     });
   });
@@ -2443,7 +2829,7 @@ async function startServer() {
       return;
     }
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2456,11 +2842,13 @@ async function startServer() {
     }
     if (grp && grp.kind !== 'dm' && !grp.memberIds?.includes(userId)) {
       grp = upsertServerGroup(code, grp, userId);
+      syncGroupToDb(code);
       persistStore();
     }
     res.json({
       ok: true,
       roomCode: code,
+      roomVersion: getRoomVersion(code),
       group: grp || null,
       messages: serverMessagesByRoom.get(code) || [],
       deletedMessageIds: deletedMessageIdsByRoom.get(code) || [],
@@ -2469,7 +2857,7 @@ async function startServer() {
 
   app.post('/api/chat/events', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const innerEvent = req.body?.event as Record<string, unknown> | undefined;
     const evKind = typeof innerEvent?.kind === 'string' ? innerEvent.kind : '';
     if (!innerEvent || !isChatMeshEventKind(evKind)) {
@@ -2520,6 +2908,7 @@ async function startServer() {
         ok: true,
         duplicate: true,
         roomCode: targetRoomCode,
+        roomVersion: getRoomVersion(targetRoomCode),
         roomGroup: serverGroups.get(targetRoomCode) || msgRoomGroup || null,
       });
       return;
@@ -2556,9 +2945,11 @@ async function startServer() {
       authoritativeGroup = upsertServerGroup(targetRoomCode, authoritativeGroup, actorUserId);
     }
 
+    const prevMsgsForDb = evKind !== 'group:config' ? serverMessagesByRoom.get(targetRoomCode) || [] : [];
+    let nextMsgsForDb: ChatMessage[] = prevMsgsForDb;
     if (evKind !== 'group:config') {
-      const prevMsgs = serverMessagesByRoom.get(targetRoomCode) || [];
-      const nextMsgs = applyChatEventToMessages(prevMsgs, innerEvent, targetRoomCode);
+      const nextMsgs = applyChatEventToMessages(prevMsgsForDb, innerEvent, targetRoomCode);
+      nextMsgsForDb = nextMsgs;
       serverMessagesByRoom.set(targetRoomCode, nextMsgs);
       if (evKind === 'chat:delete' && typeof innerEvent.messageId === 'string' && innerEvent.messageId) {
         deletedMessageIdsByRoom.set(
@@ -2568,18 +2959,28 @@ async function startServer() {
       }
     }
 
+    const roomVersion = bumpRoomVersion(targetRoomCode);
+    syncChatEventToDb(targetRoomCode, evKind, innerEvent, prevMsgsForDb, nextMsgsForDb);
+
     const originPeerId =
       typeof req.body?.originPeerId === 'string' && req.body.originPeerId.trim()
         ? req.body.originPeerId.trim()
         : '';
 
+    const echoEvent = stripEventMediaForEcho(evKind, innerEvent);
+    const echoGroup =
+      evKind === 'group:config'
+        ? authoritativeGroup || msgRoomGroup || undefined
+        : stripGroupImagesForEcho(authoritativeGroup || msgRoomGroup);
+
     const outboundPayload = JSON.stringify({
       type: 'mesh:event',
       eventId,
-      event: innerEvent,
+      event: echoEvent,
       fromPeerId: originPeerId || actorUserId,
       roomCode: targetRoomCode,
-      roomGroup: authoritativeGroup || msgRoomGroup || undefined,
+      roomVersion,
+      roomGroup: echoGroup,
       timestamp: Date.now(),
     });
 
@@ -2631,6 +3032,7 @@ async function startServer() {
     res.json({
       ok: true,
       roomCode: targetRoomCode,
+      roomVersion,
       roomGroup: authoritativeGroup || msgRoomGroup || null,
     });
   });
@@ -2638,7 +3040,7 @@ async function startServer() {
   // Follow & unfollow + privacy approval flow
   app.post('/api/follows', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2673,10 +3075,12 @@ async function startServer() {
           );
           if (filteredNotes.length !== targetNotes.length) {
             notificationsByUser.set(toUserId, filteredNotes);
+            syncNotificationsToDb(toUserId);
           }
         }
         const updatedTarget = accountsById.get(toUserId)?.profile || globalDirectory.get(toUserId);
         if (updatedTarget) broadcastProfileUpdate(updatedTarget);
+        void deleteFollowInDb(fromUserId, toUserId).catch((err) => logDbWriteError('follow delete', err));
         persistStore();
       }
       pushSocialEventToUser(fromUserId, {
@@ -2730,6 +3134,7 @@ async function startServer() {
       });
     }
 
+    void upsertFollowInDb(relation).catch((err) => logDbWriteError('follow upsert', err));
     persistStore();
     pushSocialEventToUser(toUserId, { kind: 'social:follow-request', relation });
     pushSocialEventToUser(fromUserId, { kind: 'social:follow-request', relation });
@@ -2739,7 +3144,7 @@ async function startServer() {
 
   app.post('/api/follows/respond', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2776,6 +3181,11 @@ async function startServer() {
       }
     }
 
+    if (status === 'rejected') {
+      void deleteFollowInDb(fromUserId, toUserId).catch((err) => logDbWriteError('follow delete', err));
+    } else if (followRelations[idx]) {
+      void upsertFollowInDb(followRelations[idx]).catch((err) => logDbWriteError('follow upsert', err));
+    }
     persistStore();
     const payload = { kind: 'social:follow-respond', fromUserId, toUserId, status };
     pushSocialEventToUser(fromUserId, payload);
@@ -2785,7 +3195,7 @@ async function startServer() {
 
   app.delete('/api/follows/follower/:followerId', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2800,6 +3210,7 @@ async function startServer() {
       rebuildFollowerCounts();
       const updatedOwner = accountsById.get(ownerUserId)?.profile || globalDirectory.get(ownerUserId);
       if (updatedOwner) broadcastProfileUpdate(updatedOwner);
+      void deleteFollowInDb(followerId, ownerUserId).catch((err) => logDbWriteError('follow delete', err));
       persistStore();
     }
     const payload = {
@@ -2815,7 +3226,7 @@ async function startServer() {
 
   app.get('/api/notifications', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2825,7 +3236,7 @@ async function startServer() {
 
   app.post('/api/notifications/read', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
@@ -2833,18 +3244,20 @@ async function startServer() {
     const list = notificationsByUser.get(session.userId) || [];
     const updated = list.map((n) => ({ ...n, read: true }));
     notificationsByUser.set(session.userId, updated);
+    syncNotificationsToDb(session.userId);
     persistStore();
     res.json({ ok: true, notifications: updated });
   });
 
   app.delete('/api/notifications', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (!session) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária.' });
       return;
     }
     notificationsByUser.set(session.userId, []);
+    syncNotificationsToDb(session.userId);
     persistStore();
     res.json({ ok: true, notifications: [] });
   });
@@ -2855,7 +3268,7 @@ async function startServer() {
     const beforeParam = Number(req.query.before);
     const limitParam = Number(req.query.limit);
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const viewerId = session?.userId || '';
     const now = Date.now();
     const profilesRec = getAllProfilesRecord();
@@ -2884,7 +3297,7 @@ async function startServer() {
 
   app.post('/api/posts', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const post = req.body?.post as SocialPost | undefined;
     if (!post || !post.id || !post.authorId) {
       res.status(400).json({ ok: false, error: 'Dados da publicação inválidos.' });
@@ -2915,6 +3328,7 @@ async function startServer() {
         : [],
     };
     postsById.set(cleanPost.id, cleanPost);
+    void upsertPostInDb(cleanPost).catch((err) => logDbWriteError('post upsert', err));
 
     const authorProfile = accountsById.get(cleanPost.authorId)?.profile || globalDirectory.get(cleanPost.authorId);
     if (authorProfile) {
@@ -2935,7 +3349,7 @@ async function startServer() {
       return;
     }
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (accountsById.has(existing.authorId) && session?.userId !== existing.authorId) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária para editar esta publicação.' });
       return;
@@ -2963,6 +3377,7 @@ async function startServer() {
       editedAt: Date.now(),
     };
     postsById.set(postId, updated);
+    void upsertPostInDb(updated).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(existing.authorId, {
       kind: 'social:post-edit',
@@ -2988,7 +3403,7 @@ async function startServer() {
       return;
     }
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (accountsById.has(existing.authorId) && session?.userId !== existing.authorId) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária para apagar esta publicação.' });
       return;
@@ -3002,6 +3417,7 @@ async function startServer() {
     }
 
     postsById.delete(postId);
+    void deletePostInDb(postId).catch((err) => logDbWriteError('post delete', err));
     void flushStoreAsync();
     broadcastSocialToEligibleUsers(existing.authorId, { kind: 'social:post-delete', postId });
     res.json({ ok: true });
@@ -3010,7 +3426,7 @@ async function startServer() {
   app.post('/api/posts/:id/like', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId =
       session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     if (!userId) {
@@ -3027,6 +3443,7 @@ async function startServer() {
         ? existing.likedBy.filter((id) => id !== userId)
         : [...existing.likedBy, userId];
       postsById.set(postId, existing);
+      void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
 
       if (liked && existing.authorId !== userId) {
         const liker = accountsById.get(userId)?.profile || globalDirectory.get(userId);
@@ -3067,6 +3484,7 @@ async function startServer() {
       account.likedPostIds = Array.from(currentLikes);
       account.updatedAt = Date.now();
       accountsById.set(userId, account);
+      syncAccountToDb(account);
     }
 
     persistStore();
@@ -3076,7 +3494,7 @@ async function startServer() {
   app.post('/api/posts/:id/repost', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId = session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     const existing = postsById.get(postId);
     if (!userId || !existing) {
@@ -3088,6 +3506,7 @@ async function startServer() {
       ? existing.repostedBy.filter((id) => id !== userId)
       : [...existing.repostedBy, userId];
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
 
     if (!already && existing.authorId !== userId) {
       const actor = accountsById.get(userId)?.profile || globalDirectory.get(userId);
@@ -3115,7 +3534,7 @@ async function startServer() {
   app.post('/api/posts/:id/save', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId = session?.userId;
     const existing = postsById.get(postId);
     if (!userId || !existing) {
@@ -3127,6 +3546,7 @@ async function startServer() {
       ? existing.savedBy.filter((id) => id !== userId)
       : [...existing.savedBy, userId];
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     res.json({ ok: true, saved: !already, post: existing });
   });
@@ -3134,7 +3554,7 @@ async function startServer() {
   app.post('/api/posts/:id/comment', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId = session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 400) : '';
     const rawStickerUrl = typeof req.body?.stickerUrl === 'string' ? req.body.stickerUrl.trim() : '';
@@ -3176,6 +3596,7 @@ async function startServer() {
     };
     existing.comments = [...existing.comments, comment];
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
 
     if (actor) {
       if (existing.authorId !== userId) {
@@ -3218,7 +3639,7 @@ async function startServer() {
     const postId = String(req.params.id || '');
     const commentId = String(req.params.commentId || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId = session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     const existing = postsById.get(postId);
     if (!userId || !existing) {
@@ -3234,6 +3655,7 @@ async function startServer() {
       c.id === commentId ? { ...c, likedBy: toggleCommentLike(c.likedBy, userId) } : c
     );
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(
       existing.authorId,
@@ -3252,7 +3674,7 @@ async function startServer() {
     const postId = String(req.params.id || '');
     const commentId = String(req.params.commentId || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const requesterId =
       session?.userId || (typeof req.query.userId === 'string' ? req.query.userId : '');
     const existing = postsById.get(postId);
@@ -3272,6 +3694,7 @@ async function startServer() {
     existing.comments = existing.comments.filter((c) => c.id !== commentId);
     existing.pinnedCommentIds = (existing.pinnedCommentIds || []).filter((id) => id !== commentId);
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(existing.authorId, {
       kind: 'social:comment-delete',
@@ -3285,7 +3708,7 @@ async function startServer() {
     const postId = String(req.params.id || '');
     const commentId = String(req.params.commentId || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const requesterId =
       session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     const existing = postsById.get(postId);
@@ -3308,6 +3731,7 @@ async function startServer() {
     }
     existing.pinnedCommentIds = pinResult.pinnedIds;
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(existing.authorId, {
       kind: 'social:comment-pin',
@@ -3320,7 +3744,7 @@ async function startServer() {
   app.patch('/api/posts/:id/comments-settings', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const requesterId =
       session?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
     const existing = postsById.get(postId);
@@ -3335,6 +3759,7 @@ async function startServer() {
     const commentsDisabled = Boolean(req.body?.commentsDisabled);
     existing.commentsDisabled = commentsDisabled;
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(existing.authorId, {
       kind: 'social:post-settings',
@@ -3347,7 +3772,7 @@ async function startServer() {
   app.post('/api/posts/:id/poll-vote', (req, res) => {
     const postId = String(req.params.id || '');
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const userId = session?.userId;
     const optionId = typeof req.body?.optionId === 'string' ? req.body.optionId : '';
     const existing = postsById.get(postId);
@@ -3370,6 +3795,7 @@ async function startServer() {
       }),
     };
     postsById.set(postId, existing);
+    void upsertPostInDb(existing).catch((err) => logDbWriteError('post upsert', err));
     persistStore();
     broadcastSocialToEligibleUsers(existing.authorId, {
       kind: 'social:post',
@@ -3382,7 +3808,7 @@ async function startServer() {
   app.get('/api/stories', (req, res) => {
     const authorId = typeof req.query.authorId === 'string' ? req.query.authorId.trim() : '';
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const viewerId = session?.userId || '';
     const now = Date.now();
     const profilesRec = getAllProfilesRecord();
@@ -3402,7 +3828,7 @@ async function startServer() {
 
   app.post('/api/stories', (req, res) => {
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     const story = req.body?.story as StoryItem | undefined;
     if (!story || !story.id || !story.authorId) {
       res.status(400).json({ ok: false, error: 'Dados do story inválidos.' });
@@ -3421,6 +3847,7 @@ async function startServer() {
       viewedBy: Array.isArray(story.viewedBy) ? story.viewedBy : [],
     };
     storiesById.set(cleanStory.id, cleanStory);
+    void upsertStoryInDb(cleanStory).catch((err) => logDbWriteError('story upsert', err));
 
     const authorProfile = accountsById.get(cleanStory.authorId)?.profile || globalDirectory.get(cleanStory.authorId);
     if (authorProfile) {
@@ -3440,7 +3867,7 @@ async function startServer() {
       return;
     }
     const token = extractBearerToken(req);
-    const session = token ? sessions.get(token) : undefined;
+    const session = getSessionByToken(token);
     if (accountsById.has(existing.authorId) && session?.userId !== existing.authorId) {
       res.status(401).json({ ok: false, error: 'Autenticação necessária para apagar este story.' });
       return;
@@ -3454,6 +3881,7 @@ async function startServer() {
     }
 
     storiesById.delete(storyId);
+    void deleteStoryInDb(storyId).catch((err) => logDbWriteError('story delete', err));
     void flushStoreAsync();
     broadcastSocialToEligibleUsers(existing.authorId, { kind: 'social:story-delete', storyId });
     res.json({ ok: true });
@@ -3541,21 +3969,30 @@ async function startServer() {
 
       if (type === 'user:subscribe') {
         const tok = typeof msg.token === 'string' ? msg.token : '';
-        const sess = tok ? sessions.get(tok) : undefined;
-        const verifiedUserId = sess?.userId;
-        if (verifiedUserId) {
-          bindSocketToUser(verifiedUserId);
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'user:subscribed', userId: verifiedUserId }));
-            sendChatSyncToSocket(ws, verifiedUserId);
+        const applySubscribe = () => {
+          const sess = getSessionByToken(tok);
+          const verifiedUserId = sess?.userId;
+          if (verifiedUserId) {
+            bindSocketToUser(verifiedUserId);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'user:subscribed', userId: verifiedUserId }));
+              if (msg.skipSync !== true) {
+                sendChatSyncToSocket(ws, verifiedUserId);
+              }
+            }
           }
+        };
+        if (tok && !getSessionByToken(tok) && isSqlConfigured()) {
+          void ensureCloudSqlHydrated().then(applySubscribe, applySubscribe);
+        } else {
+          applySubscribe();
         }
         return;
       }
 
       if (type === 'global:register') {
         const tok = typeof msg.token === 'string' ? msg.token : '';
-        const sess = tok ? sessions.get(tok) : undefined;
+        const sess = getSessionByToken(tok);
         if (sess?.userId) {
           bindSocketToUser(sess.userId);
         }
@@ -3806,6 +4243,7 @@ async function startServer() {
           const actorUid = boundUserId || peer.userId;
           if (actorUid && !existingSrvGroup.memberIds?.includes(actorUid)) {
             upsertServerGroup(roomCode, existingSrvGroup, actorUid);
+            syncGroupToDb(roomCode);
             persistStore();
           }
         }
@@ -3820,7 +4258,7 @@ async function startServer() {
             peers: serializedPeers,
             group: serverGroups.get(roomCode) || null,
             messages: serverMessagesByRoom.get(roomCode) || [],
-            directory: Array.from(globalDirectory.values()).map((p) => enrichProfile(p)),
+            roomVersion: getRoomVersion(roomCode),
           })
         );
 
@@ -3858,6 +4296,8 @@ async function startServer() {
               updatedAt: Date.now(),
             };
             serverGroups.set(leaveCode, updatedGroup);
+            bumpRoomVersion(leaveCode);
+            syncGroupToDb(leaveCode);
             persistStore();
             const leavePayload = JSON.stringify({
               type: 'mesh:event',
@@ -3980,6 +4420,7 @@ async function startServer() {
               acc.profile = { ...acc.profile, ...sanitizedPatch };
               acc.updatedAt = Date.now();
               accountsById.set(rawP.id, acc);
+              syncAccountToDb(acc);
               persistStore();
             }
             const enrichedProfile = enrichProfile(sanitizedPatch);
@@ -4046,6 +4487,7 @@ async function startServer() {
               acc.profile = { ...acc.profile, thoughtBubble };
               acc.updatedAt = Date.now();
               accountsById.set(uid, acc);
+              syncAccountToDb(acc);
               persistStore();
             }
           }
@@ -4097,10 +4539,21 @@ async function startServer() {
         // 3. Authoritative chat persistence + cross-room / group / DM routing
         if (isChatMeshEventKind(evKind) && innerEvent) {
           const evId = typeof msg.eventId === 'string' ? msg.eventId : '';
+          const targetRoomCode = extractRoomCodeFromEvent(innerEvent, boundRoomCode);
           if (evId && !recordSeenEventId(seenServerEventIds, evId)) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'mesh:ack',
+                  eventId: evId,
+                  duplicate: true,
+                  roomCode: targetRoomCode || boundRoomCode || undefined,
+                  roomVersion: targetRoomCode ? getRoomVersion(targetRoomCode) : undefined,
+                })
+              );
+            }
             return;
           }
-          const targetRoomCode = extractRoomCodeFromEvent(innerEvent, boundRoomCode);
           const explicitTargets = Array.isArray(msg.targetUserIds)
             ? msg.targetUserIds.filter((uid): uid is string => typeof uid === 'string' && Boolean(uid))
             : [];
@@ -4117,6 +4570,7 @@ async function startServer() {
             ? serverGroups.get(targetRoomCode)
             : undefined;
 
+          let roomVersionForAck: number | undefined;
           if (targetRoomCode) {
             if (evKind === 'group:config' && innerEvent.config) {
               authoritativeGroup = upsertServerGroup(
@@ -4153,9 +4607,11 @@ async function startServer() {
               authoritativeGroup = upsertServerGroup(targetRoomCode, authoritativeGroup, actorUserId);
             }
 
+            const prevMsgsForDb = evKind !== 'group:config' ? serverMessagesByRoom.get(targetRoomCode) || [] : [];
+            let nextMsgsForDb: ChatMessage[] = prevMsgsForDb;
             if (evKind !== 'group:config') {
-              const prevMsgs = serverMessagesByRoom.get(targetRoomCode) || [];
-              const nextMsgs = applyChatEventToMessages(prevMsgs, innerEvent, targetRoomCode);
+              const nextMsgs = applyChatEventToMessages(prevMsgsForDb, innerEvent, targetRoomCode);
+              nextMsgsForDb = nextMsgs;
               serverMessagesByRoom.set(targetRoomCode, nextMsgs);
               if (evKind === 'chat:delete' && typeof innerEvent.messageId === 'string' && innerEvent.messageId) {
                 deletedMessageIdsByRoom.set(
@@ -4164,12 +4620,24 @@ async function startServer() {
                 );
               }
             }
+            const bumpedVersion = bumpRoomVersion(targetRoomCode);
+            syncChatEventToDb(targetRoomCode, evKind, innerEvent, prevMsgsForDb, nextMsgsForDb);
+            roomVersionForAck = bumpedVersion;
           }
+          const roomVersion = roomVersionForAck;
+
+          const echoEvent = stripEventMediaForEcho(evKind, innerEvent);
+          const echoGroup =
+            evKind === 'group:config'
+              ? authoritativeGroup || msgRoomGroup || undefined
+              : stripGroupImagesForEcho(authoritativeGroup || msgRoomGroup);
 
           const outboundPayload = JSON.stringify({
             ...outboundBase,
+            event: echoEvent,
             roomCode: targetRoomCode || boundRoomCode || undefined,
-            roomGroup: authoritativeGroup || msgRoomGroup || undefined,
+            roomVersion,
+            roomGroup: echoGroup,
           });
 
           const targetRoom = targetRoomCode ? rooms.get(targetRoomCode) : undefined;
@@ -4207,6 +4675,7 @@ async function startServer() {
                 type: 'mesh:ack',
                 eventId: evId,
                 roomCode: targetRoomCode || boundRoomCode || undefined,
+                roomVersion,
               })
             );
           }

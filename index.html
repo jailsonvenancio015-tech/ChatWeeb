@@ -7,32 +7,28 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Pappo®" />
+    <meta name="apple-mobile-web-app-title" content="Pappo Nuvem" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <title>Pappo® — Mensagens</title>
-    <meta name="description" content="Pappo® — Conversas em tempo real, chamadas de voz e vídeo, ferramentas integradas e personalização minimalista." />
-    <meta property="og:title" content="Pappo® — Mensagens" />
-    <meta property="og:description" content="Conversas em tempo real, chamadas de voz e vídeo, ferramentas integradas e personalização minimalista." />
+    <title>Pappo Nuvem — Armazenamento de 2 TB</title>
+    <meta name="description" content="Pappo Nuvem — Seu espaço pessoal de 2 TB para guardar arquivos, imagens, vídeos, PDFs e notas com organização em pastas, ID único e compartilhamento seguro." />
+    <meta property="og:title" content="Pappo Nuvem — Armazenamento de 2 TB" />
+    <meta property="og:description" content="Seu espaço pessoal de 2 TB para guardar arquivos, imagens, vídeos, PDFs e notas com segurança e rapidez." />
     <script>
       (function () {
         try {
-          var s = JSON.parse(localStorage.getItem('pappo-settings') || '{}');
-          var theme = s.theme || 'light';
+          var s = JSON.parse(localStorage.getItem('pappo-cloud-prefs') || '{}');
+          var theme = s.theme === 'dark' ? 'dark' : 'light';
           document.documentElement.setAttribute('data-theme', theme);
-          if (theme !== 'light') document.documentElement.classList.add('dark');
-          if (s.accent && s.accent !== 'default') {
-            document.documentElement.setAttribute('data-accent', s.accent);
-          }
-          document.documentElement.setAttribute('data-glass', s.glassEffect === false ? 'off' : 'on');
-          document.documentElement.setAttribute('data-motion', s.smoothMotion === false ? 'off' : 'on');
+          if (theme === 'dark') document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
         } catch (e) {}
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>
