@@ -1,725 +1,141 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-@theme inline {
-  --font-sans: var(--font-ui), "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: var(--font-ui), "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-ring: hsl(var(--ring));
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
-  --color-card: hsl(var(--card-hsl));
-  --color-card-foreground: hsl(var(--card-foreground));
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
+:root {
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f4f8;
+  --bg-hover: #eaeef4;
+  --border-color: #e2e7ef;
+  --border-strong: #cdd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-ink: #ffffff;
+  --font-ui: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --radius-card: 18px;
+  --radius-ctrl: 12px;
+  --density-pad: 16px;
+  --density-gap: 16px;
+  color-scheme: light;
 }
 
-:root,
-html[data-theme="light"] {
-  --background: 220 20% 97%;
-  --foreground: 222.2 84% 4.9%;
-  --card-hsl: 0 0% 100%;
-  --card-foreground: 222.2 84% 4.9%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 222.2 84% 4.9%;
-  --primary: 222.2 47.4% 11.2%;
-  --primary-foreground: 210 40% 98%;
-  --secondary: 210 38% 95.5%;
-  --secondary-foreground: 222.2 47.4% 11.2%;
-  --muted: 210 40% 96%;
-  --muted-foreground: 215.4 16.3% 46.9%;
-  --accent: 214 32% 93.5%;
-  --accent-foreground: 222.2 47.4% 11.2%;
-  --border: 214.3 28% 89.5%;
-  --input: 214.3 28% 89.5%;
-  --ring: 222.2 47.4% 11.2%;
-  --surface-chat: 220 24% 97.6%;
-  --bubble-in: 0 0% 100%;
-  --bubble-in-border: 214.3 28% 90%;
-  --bubble-out: 222.2 47.4% 11.2%;
-  --bubble-out-text: 210 40% 98%;
-  --read-check: 217 91% 60%;
-  --glass-bg: 0 0% 100%;
-  --glass-alpha: 0.86;
-  --bubble-radius: 22px;
-  --chat-font-size: 14px;
-  --msg-pad-y: 0.625rem;
-  --msg-pad-x: 0.95rem;
-  --font-ui: 'Plus Jakarta Sans';
-
-  /* Unified legacy aliases mapped strictly to Pappo® tokens */
-  --bg: hsl(var(--background));
-  --card: hsl(var(--card-hsl));
-  --card2: hsl(var(--secondary));
-  --line: hsl(var(--border));
-  --ink: hsl(var(--foreground));
-  --mut: hsl(var(--muted-foreground));
-  --acc: hsl(var(--primary));
-  --acc2: hsl(var(--primary));
-  --glass-hover: hsl(var(--accent));
+html.dark {
+  --bg-canvas: #0b0f17;
+  --bg-surface: #111827;
+  --bg-subtle: #182235;
+  --bg-hover: #1e2a40;
+  --border-color: #1f2a3d;
+  --border-strong: #2e3d57;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  color-scheme: dark;
 }
 
-/* Dark theme 1: Escuro (Slate clássico aperfeiçoado) */
-html[data-theme="dark"] {
-  --background: 224 22% 7%;
-  --foreground: 210 30% 96%;
-  --card-hsl: 224 20% 9.5%;
-  --card-foreground: 210 30% 96%;
-  --popover: 224 20% 11%;
-  --popover-foreground: 210 30% 96%;
-  --primary: 210 40% 97%;
-  --primary-foreground: 222.2 47.4% 10%;
-  --secondary: 222 18% 14.5%;
-  --secondary-foreground: 210 30% 96%;
-  --muted: 222 18% 14.5%;
-  --muted-foreground: 215 16% 64%;
-  --accent: 222 18% 17%;
-  --accent-foreground: 210 30% 98%;
-  --border: 222 16% 18.5%;
-  --input: 222 16% 18.5%;
-  --ring: 212 26% 84%;
-  --surface-chat: 224 24% 6%;
-  --bubble-in: 222 18% 13.5%;
-  --bubble-in-border: 222 16% 20%;
-  --bubble-out: 210 40% 96%;
-  --bubble-out-text: 222 40% 10%;
-  --read-check: 213 94% 68%;
-  --glass-bg: 224 20% 9.5%;
-  --glass-alpha: 0.82;
+html.dark.amoled {
+  --bg-canvas: #000000;
+  --bg-surface: #0a0a0e;
+  --bg-subtle: #121218;
+  --bg-hover: #191922;
+  --border-color: #1f1f29;
+  --border-strong: #30303f;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8b8fa3;
 }
 
-/* Dark theme 2: OLED (Preto puro com contraste cirúrgico) */
-html[data-theme="oled"] {
-  --background: 0 0% 0%;
-  --foreground: 0 0% 96%;
-  --card-hsl: 0 0% 3%;
-  --card-foreground: 0 0% 96%;
-  --popover: 0 0% 6%;
-  --popover-foreground: 0 0% 96%;
-  --primary: 0 0% 98%;
-  --primary-foreground: 0 0% 4%;
-  --secondary: 0 0% 10%;
-  --secondary-foreground: 0 0% 96%;
-  --muted: 0 0% 10%;
-  --muted-foreground: 0 0% 58%;
-  --accent: 0 0% 13%;
-  --accent-foreground: 0 0% 98%;
-  --border: 0 0% 15%;
-  --input: 0 0% 15%;
-  --ring: 0 0% 82%;
-  --surface-chat: 0 0% 0%;
-  --bubble-in: 0 0% 9%;
-  --bubble-in-border: 0 0% 17%;
-  --bubble-out: 0 0% 96%;
-  --bubble-out-text: 0 0% 4%;
-  --read-check: 212 96% 68%;
-  --glass-bg: 0 0% 4%;
-  --glass-alpha: 0.82;
+html[data-font="dm"] {
+  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+html[data-font="mono"] {
+  --font-ui: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+html[data-font="system"] {
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
-/* Dark theme 3: Meia-noite (Azul noturno refinado) */
-html[data-theme="midnight"] {
-  --background: 226 48% 5.5%;
-  --foreground: 216 40% 96%;
-  --card-hsl: 226 42% 8%;
-  --card-foreground: 216 40% 96%;
-  --popover: 226 40% 10%;
-  --popover-foreground: 216 40% 96%;
-  --primary: 214 95% 68%;
-  --primary-foreground: 226 55% 9%;
-  --secondary: 226 35% 13%;
-  --secondary-foreground: 216 40% 96%;
-  --muted: 226 35% 13%;
-  --muted-foreground: 216 20% 63%;
-  --accent: 226 34% 16%;
-  --accent-foreground: 216 40% 98%;
-  --border: 226 30% 18%;
-  --input: 226 30% 18%;
-  --ring: 214 95% 68%;
-  --surface-chat: 226 50% 4.5%;
-  --bubble-in: 226 34% 12.5%;
-  --bubble-in-border: 226 28% 19.5%;
-  --bubble-out: 217 88% 56%;
-  --bubble-out-text: 0 0% 100%;
-  --read-check: 199 95% 74%;
-  --glass-bg: 226 42% 8%;
-  --glass-alpha: 0.82;
+html[data-density="compact"] {
+  --density-pad: 10px;
+  --density-gap: 8px;
+}
+html[data-density="comfortable"] {
+  --density-pad: 18px;
+  --density-gap: 16px;
 }
 
-/* Dark theme 4: Carvão Quente */
-html[data-theme="charcoal"] {
-  --background: 24 8% 8.5%;
-  --foreground: 36 18% 94%;
-  --card-hsl: 24 7% 11%;
-  --card-foreground: 36 18% 94%;
-  --popover: 24 7% 13%;
-  --popover-foreground: 36 18% 94%;
-  --primary: 36 22% 92%;
-  --primary-foreground: 24 10% 10%;
-  --secondary: 24 6% 16%;
-  --secondary-foreground: 36 18% 94%;
-  --muted: 24 6% 16%;
-  --muted-foreground: 30 8% 62%;
-  --accent: 24 6% 19.5%;
-  --accent-foreground: 36 18% 97%;
-  --border: 24 6% 20%;
-  --input: 24 6% 20%;
-  --ring: 36 20% 80%;
-  --surface-chat: 24 8% 7.5%;
-  --bubble-in: 24 6% 15%;
-  --bubble-in-border: 24 6% 22%;
-  --bubble-out: 36 20% 90%;
-  --bubble-out-text: 24 10% 10%;
-  --read-check: 199 89% 68%;
-  --glass-bg: 24 7% 11%;
-  --glass-alpha: 0.84;
+html[data-radius="sharp"] {
+  --radius-card: 8px;
+  --radius-ctrl: 6px;
 }
-
-/* Accent overrides */
-html[data-accent="blue"] {
-  --primary: 221 83% 53%;
-  --primary-foreground: 0 0% 100%;
-  --bubble-out: 221 83% 53%;
-  --bubble-out-text: 0 0% 100%;
-  --ring: 221 83% 53%;
+html[data-radius="soft"] {
+  --radius-card: 14px;
+  --radius-ctrl: 10px;
 }
-html[data-accent="emerald"] {
-  --primary: 160 84% 39%;
-  --primary-foreground: 0 0% 100%;
-  --bubble-out: 160 84% 34%;
-  --bubble-out-text: 0 0% 100%;
-  --ring: 160 84% 39%;
-}
-html[data-accent="violet"] {
-  --primary: 262 83% 58%;
-  --primary-foreground: 0 0% 100%;
-  --bubble-out: 262 83% 55%;
-  --bubble-out-text: 0 0% 100%;
-  --ring: 262 83% 58%;
-}
-html[data-accent="rose"] {
-  --primary: 347 77% 50%;
-  --primary-foreground: 0 0% 100%;
-  --bubble-out: 347 77% 48%;
-  --bubble-out-text: 0 0% 100%;
-  --ring: 347 77% 50%;
-}
-html[data-accent="amber"] {
-  --primary: 32 95% 44%;
-  --primary-foreground: 0 0% 100%;
-  --bubble-out: 28 90% 42%;
-  --bubble-out-text: 0 0% 100%;
-  --ring: 32 95% 44%;
+html[data-radius="rounded"] {
+  --radius-card: 20px;
+  --radius-ctrl: 14px;
 }
 
 @layer base {
-  * {
-    box-sizing: border-box;
-    border-color: hsl(var(--border));
-  }
   html,
   body,
   #root {
-    height: 100%;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-    overflow: hidden;
-    font-family: var(--font-ui), 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
-    transition: background-color 0.2s ease, color 0.2s ease;
+    min-height: 100%;
+    font-family: var(--font-ui);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    font-family: inherit;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono {
+    font-family: var(--font-code);
   }
 }
 
-/* Minimalist floating pill bar (Pappo® signature) */
-.floating-pill {
-  background-color: hsl(var(--glass-bg) / var(--glass-alpha));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid hsl(var(--border));
-  box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.16), 0 2px 6px -2px rgba(0, 0, 0, 0.06);
+/* Optional subtle platform backgrounds */
+html[data-surface="dots"] body {
+  background-image: radial-gradient(color-mix(in srgb, var(--text-muted) 22%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
-.dark .floating-pill {
-  box-shadow: 0 10px 32px -12px rgba(0, 0, 0, 0.65), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
+html[data-surface="grid"] body {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--border-color) 65%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--border-color) 65%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
-html[data-glass="off"] .floating-pill {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  background-color: hsl(var(--card-hsl));
-}
-
-/* Legacy class bridges mapped cleanly to Pappo® minimalist aesthetic */
-.pappo-grad {
-  background-color: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-}
-.ios27-glass,
-.liquid-glass-floating {
-  background-color: hsl(var(--glass-bg) / var(--glass-alpha));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid hsl(var(--border));
-  box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.16), 0 2px 6px -2px rgba(0, 0, 0, 0.06);
-}
-.dark .ios27-glass,
-.dark .liquid-glass-floating {
-  box-shadow: 0 10px 32px -12px rgba(0, 0, 0, 0.65), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset;
-}
-.liquid-glass-panel {
-  background-color: hsl(var(--card-hsl));
-  border: 1px solid hsl(var(--border));
-}
-.liquid-glass-subtle {
-  background-color: hsl(var(--secondary) / 0.72);
-  border: 1px solid hsl(var(--border));
-}
-.liquid-floating-btn {
-  background-color: hsl(var(--glass-bg) / var(--glass-alpha));
-  border: 1px solid hsl(var(--border));
-  color: hsl(var(--foreground));
-  transition: background-color 0.15s ease, transform 0.12s ease;
-}
-.liquid-floating-btn:hover {
-  background-color: hsl(var(--accent));
-}
-.liquid-floating-btn-accent {
-  background-color: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-  border: 1px solid transparent;
-  transition: opacity 0.15s ease, transform 0.12s ease;
-}
-.liquid-floating-btn-accent:hover {
-  opacity: 0.92;
-}
-.liquid-floating-fab {
-  background-color: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-  box-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.35);
+html[data-surface="gradient"] body {
+  background-image:
+    radial-gradient(at 15% 0%, color-mix(in srgb, var(--accent) 12%, transparent) 0px, transparent 48%),
+    radial-gradient(at 85% 100%, color-mix(in srgb, var(--accent) 9%, transparent) 0px, transparent 52%);
+  background-attachment: fixed;
 }
 
-/* Scrollbars */
-.custom-scroll::-webkit-scrollbar,
-.scrollbar-thin::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-.custom-scroll::-webkit-scrollbar-track,
-.scrollbar-thin::-webkit-scrollbar-track {
-  background: transparent;
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
 }
-.custom-scroll::-webkit-scrollbar-thumb,
-.scrollbar-thin::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted-foreground) / 0.22);
-  border-radius: 9999px;
-}
-.custom-scroll::-webkit-scrollbar-thumb:hover,
-.scrollbar-thin::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.38);
-}
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-/* Chat background patterns */
-.chat-pattern-dots {
-  background-image: radial-gradient(hsl(var(--muted-foreground) / 0.14) 1px, transparent 1px);
-  background-size: 22px 22px;
-}
-.chat-pattern-grid {
-  background-image: linear-gradient(hsl(var(--muted-foreground) / 0.07) 1px, transparent 1px),
-    linear-gradient(90deg, hsl(var(--muted-foreground) / 0.07) 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-.chat-pattern-diagonal {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 14px,
-    hsl(var(--muted-foreground) / 0.045) 14px,
-    hsl(var(--muted-foreground) / 0.045) 15px
-  );
-}
-
-/* Pappo® Message Bubbles (No tails) */
-.bubble-in {
-  background-color: hsl(var(--bubble-in) / 0.94);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: hsl(var(--foreground));
-  border: 1px solid hsl(var(--bubble-in-border));
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-  border-radius: var(--bubble-radius);
-  border-bottom-left-radius: 7px;
-  padding: var(--msg-pad-y) var(--msg-pad-x);
-  font-size: var(--chat-font-size);
-}
-.bubble-out {
-  background-color: hsl(var(--bubble-out));
-  color: hsl(var(--bubble-out-text));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-  border-radius: var(--bubble-radius);
-  border-bottom-right-radius: 7px;
-  padding: var(--msg-pad-y) var(--msg-pad-x);
-  font-size: var(--chat-font-size);
-}
-.bubble-outline-in {
-  background: transparent !important;
-  border: 1.5px solid hsl(var(--border)) !important;
-  backdrop-filter: blur(6px);
-}
-.bubble-outline-out {
-  background: transparent !important;
-  color: hsl(var(--foreground)) !important;
-  border: 1.5px solid hsl(var(--primary)) !important;
-}
-.bubble-glass-in {
-  background: hsl(var(--card-hsl) / 0.55) !important;
-  backdrop-filter: blur(16px);
-  border: 1px solid hsl(var(--foreground) / 0.1) !important;
-}
-.bubble-glass-out {
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.22) !important;
-}
-
-.msg-link {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  font-weight: 500;
-  word-break: break-all;
-}
-.msg-link:hover {
-  opacity: 0.85;
-}
-.msg-code {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.86em;
-  padding: 1px 6px;
-  border-radius: 7px;
-  background: rgba(125, 125, 140, 0.22);
-}
-.msg-pre {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.82em;
-  padding: 8px 10px;
-  border-radius: 12px;
-  margin: 4px 0;
-  overflow-x: auto;
-  background: rgba(0, 0, 0, 0.22);
-}
-
-.code-wrap-on {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.code-wrap-off {
-  white-space: pre;
-  overflow-x: auto;
-}
-.line-nums {
-  user-select: none;
-  -webkit-user-select: none;
-  text-align: right;
-  color: hsl(var(--muted-foreground) / 0.6);
-}
-.blur-preview {
-  filter: blur(4px);
-  transition: filter 0.15s ease;
-}
-.conv-item:hover .blur-preview {
-  filter: blur(0);
-}
-
-.crop-stage {
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  cursor: grab;
-}
-.crop-stage:active {
-  cursor: grabbing;
-}
-
-input[type="range"].ui-range {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 5px;
-  border-radius: 9999px;
-  background: hsl(var(--secondary));
-  outline: none;
-}
-input[type="range"].ui-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 15px;
-  height: 15px;
-  border-radius: 9999px;
-  background: hsl(var(--primary));
-  border: 2px solid hsl(var(--card-hsl));
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-  cursor: pointer;
-}
-
-@keyframes messageIn {
-  from {
-    opacity: 0;
-    transform: translateY(7px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-html[data-motion="on"] .animate-message-in {
-  animation: messageIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-@keyframes popIn {
-  from {
-    opacity: 0;
-    transform: translateY(5px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-.animate-pop-in {
-  animation: popIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-@keyframes typingBounce {
-  0%, 60%, 100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-.typing-dot {
-  animation: typingBounce 1.25s infinite ease-in-out;
-}
-.typing-dot:nth-child(2) {
-  animation-delay: 0.16s;
-}
-.typing-dot:nth-child(3) {
-  animation-delay: 0.32s;
-}
-@keyframes pulseHighlight {
-  0% {
-    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.45);
-  }
-  60% {
-    box-shadow: 0 0 0 7px hsl(var(--primary) / 0.18);
-  }
-  100% {
-    box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
-  }
-}
-.msg-highlight {
-  animation: pulseHighlight 1.1s ease-out;
-  border-radius: var(--bubble-radius);
-}
-@keyframes recPulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-.rec-dot {
-  animation: recPulse 1s infinite ease-in-out;
-}
-@keyframes msgSlam {
-  0% { transform: scale(1.2); opacity: 0; }
-  65% { transform: scale(0.96); opacity: 1; }
-  100% { transform: scale(1); }
-}
-.bubble-fx-slam {
-  animation: msgSlam 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-@keyframes msgGentle {
-  0% { transform: scale(0.92); opacity: 0; }
-  100% { transform: scale(1); opacity: 1; }
-}
-.bubble-fx-gentle {
-  animation: msgGentle 0.55s ease-out both;
-}
-.bubble-fx-loud {
-  font-size: 1.15em !important;
-  font-weight: 700;
-}
-.invisible-ink-blur {
-  filter: blur(7px);
-  transition: filter 0.25s ease;
-  cursor: pointer;
-}
-.pulso-fullscreen-fallback {
-  position: fixed !important;
-  inset: 0 !important;
-  z-index: 95 !important;
-  width: 100vw !important;
-  height: 100dvh !important;
-}
-
-.pappo-app-shell {
-  height: var(--app-vh, 100dvh);
-}
-
-/* Mobile & Touch Precision Rules */
-html,
-body {
-  -webkit-tap-highlight-color: transparent;
-  overscroll-behavior: none;
-}
-
-html[data-touch="true"] button,
-html[data-touch="true"] a,
-html[data-touch="true"] [role="button"] {
-  touch-action: manipulation;
-}
-
-html[data-touch="true"] .custom-scroll {
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior-y: contain;
-}
-
-/* Hide scrollbars cleanly where horizontal pills scroll on touch screens */
-.no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-/* Mobile Mode Layout Frame (also works cleanly when forced ON from a PC!) */
-html[data-layout="mobile"] body {
-  background-color: hsl(var(--background));
-}
-
-.pappo-mobile-safe-top {
-  padding-top: max(0.65rem, env(safe-area-inset-top));
-}
-.pappo-mobile-safe-bottom {
-  padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
-}
-
-/* When on a real mobile screen, pin the app shell to the exact visual viewport rectangle
-   so iOS Safari and Android Chrome never push the header off-screen or hide the composer behind the keyboard */
-@media (max-width: 767px) {
-  html[data-layout="mobile"] .pappo-app-shell {
-    position: fixed;
-    top: var(--vv-top, 0px);
-    left: 0;
-    right: 0;
-    width: 100%;
-    height: var(--app-vh, 100dvh);
-    max-height: var(--app-vh, 100dvh);
-    overflow: hidden;
-  }
-  html[data-layout="mobile"][data-keyboard="open"] .pappo-app-shell {
-    height: var(--app-vh, 100dvh) !important;
-    max-height: var(--app-vh, 100dvh) !important;
-  }
-  html[data-layout="mobile"][data-keyboard="open"] .pappo-mobile-safe-top {
-    padding-top: 0.35rem;
-  }
-  html[data-layout="mobile"][data-keyboard="open"] .pappo-mobile-safe-bottom {
-    padding-bottom: 0.35rem;
-  }
-  html[data-layout="mobile"] .custom-scroll {
-    touch-action: pan-y;
-    -webkit-overflow-scrolling: touch;
-  }
-}
-
-/* Also allow simulated mobile keyboard state inside desktop forced-mobile frame */
-html[data-layout="mobile"][data-keyboard="open"] .pappo-mobile-safe-top {
-  padding-top: 0.35rem;
-}
-html[data-layout="mobile"][data-keyboard="open"] .pappo-mobile-safe-bottom {
-  padding-bottom: 0.35rem;
-}
-
-/* Prevent iOS Safari zoom on input focus in mobile mode */
-html[data-layout="mobile"] input[type="text"],
-html[data-layout="mobile"] input[type="search"],
-html[data-layout="mobile"] input[type="password"],
-html[data-layout="mobile"] input[type="email"],
-html[data-layout="mobile"] textarea,
-html[data-layout="mobile"] select {
-  font-size: 16px;
-}
-
-/* Prevent long-press text selection glitch while tapping bubbles on touch */
-html[data-layout="mobile"] .bubble-touch-target {
-  -webkit-user-select: none;
-  user-select: none;
-  -webkit-touch-callout: none;
-}
-
-/* Crisp mobile bottom-sheet slide-up animation */
-@keyframes sheetUp {
-  from {
-    opacity: 0;
-    transform: translateY(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.animate-sheet-up {
-  animation: sheetUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-html[data-motion="off"] .animate-sheet-up {
-  animation: none !important;
-}
-
-/* Sleek mobile app frame when Modo Mobile is manually forced on a wide PC screen */
-@media (min-width: 768px) {
-  html[data-layout="mobile"] .pappo-app-shell {
-    max-width: 440px;
-    width: 100%;
-    height: min(100dvh, 920px);
-    margin: auto;
-    border-left: 1px solid hsl(var(--border));
-    border-right: 1px solid hsl(var(--border));
-    box-shadow: 0 24px 80px -20px rgba(0, 0, 0, 0.28);
-  }
-  html[data-layout="mobile"] body {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background-image: radial-gradient(hsl(var(--border)) 1px, transparent 1px);
-    background-size: 22px 22px;
-  }
-  html[data-layout="mobile"] #root {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-}
-
-/* Universal Mobile & Touch Optimization (active automatically on real phones/tablets) */
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
 }
@@ -738,11 +154,143 @@ html[data-motion="off"] .animate-sheet-up {
   min-height: 44px;
 }
 
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+}
+.cv-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+.surface-subtle {
+  background-color: var(--bg-subtle);
+}
+
+.floating-panel {
+  background-color: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-color) 76%, transparent);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 8px 24px -14px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.floating-bubble {
+  background-color: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: 0 10px 26px -10px rgba(15, 23, 42, 0.15), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+.floating-dock {
+  background-color: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: 0 14px 36px -14px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+.floating-popover {
+  background-color: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 20px 50px -16px rgba(15, 23, 42, 0.22), 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+html[data-glass="off"] .floating-panel,
+html[data-glass="off"] .floating-bubble,
+html[data-glass="off"] .floating-dock,
+html[data-glass="off"] .floating-popover {
+  background-color: var(--bg-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.14);
+}
+
+html.dark .floating-panel,
+html.dark .floating-bubble,
+html.dark .floating-dock,
+html.dark .floating-popover {
+  box-shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+}
+
+html[data-motion="reduced"] .animate-sheet-up,
+html[data-motion="reduced"] .animate-fade-in,
+html[data-motion="reduced"] .animate-bubble-open {
+  animation: none !important;
+}
+html[data-motion="reduced"] * {
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+.btn-accent {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+.btn-accent:hover {
+  background-color: var(--accent-hover);
+}
+.btn-accent:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes sheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes bubbleOpen {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetUp 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.animate-fade-in {
+  animation: fadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.animate-bubble-open {
+  transform-origin: top left;
+  animation: bubbleOpen 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Mobile touch ergonomics & prevent iOS Safari zoom on input focus */
 @media (max-width: 767px) {
   input[type="text"],
   input[type="search"],
   input[type="password"],
   input[type="email"],
+  input[type="url"],
+  input[type="number"],
   textarea,
   select {
     font-size: 16px !important;
@@ -767,23 +315,15 @@ html[data-motion="off"] .animate-sheet-up {
   [role="button"] {
     touch-action: manipulation;
   }
-  .touch-card {
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
-  }
 }
 
-@keyframes fabPop {
-  from {
-    opacity: 0;
-    transform: scale(0.92) translateY(8px);
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-up,
+  .animate-fade-in,
+  .animate-bubble-open {
+    animation: none;
   }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
+  * {
+    transition-duration: 0.01ms !important;
   }
-}
-.animate-fab-pop {
-  animation: fabPop 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

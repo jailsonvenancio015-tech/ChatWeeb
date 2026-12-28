@@ -1569,11 +1569,92 @@ function sanitizeAccountForClient(acc: StoredAccount) {
   };
 }
 
+const SESSION_COOKIE_NAME = 'pappo_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
+
+function parseRequestCookies(req: express.Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isSafeCookieMutation(req: express.Request): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with'] === 'PappoNuvem') return true;
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function setPersistentSessionCookie(res: express.Response, req: express.Request, token: string): void {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').toLowerCase();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  const isLocalHttp =
+    proto === 'http' && (host.startsWith('localhost') || host.startsWith('127.0.0.1'));
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+  ];
+  if (!isLocalHttp) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearPersistentSessionCookie(res: express.Response, req: express.Request): void {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').toLowerCase();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  const isLocalHttp =
+    proto === 'http' && (host.startsWith('localhost') || host.startsWith('127.0.0.1'));
+  const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
+  if (!isLocalHttp) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: express.Request): string | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice(7).trim();
-  return token || null;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    if (token) return token;
+  }
+  const cookies = parseRequestCookies(req);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (!cookieToken) return null;
+  if (!isSafeCookieMutation(req)) return null;
+  return cookieToken;
 }
 
 function getOrCreateRoom(roomCode: string): RoomState {
@@ -2411,6 +2492,7 @@ async function startServer() {
 
       const token = crypto.randomBytes(32).toString('hex');
       setSessionRecord(token, account.userId, now);
+      setPersistentSessionCookie(res, req, token);
       persistStore();
 
       res.status(201).json({
@@ -2453,6 +2535,7 @@ async function startServer() {
 
     const token = crypto.randomBytes(32).toString('hex');
     setSessionRecord(token, account.userId, Date.now());
+    setPersistentSessionCookie(res, req, token);
     persistStore();
 
     res.json({
@@ -2475,6 +2558,153 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, account: sanitizeAccountForClient(account) });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const token = extractBearerToken(req);
+    const session = getSessionByToken(token);
+    if (!session) {
+      res.json({ ok: true, authenticated: false, user: null });
+      return;
+    }
+    const account = accountsById.get(session.userId);
+    if (!account) {
+      res.json({ ok: true, authenticated: false, user: null });
+      return;
+    }
+    res.json({ ok: true, authenticated: true, account: sanitizeAccountForClient(account) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      sessions.delete(token);
+      sessionsByHash.delete(hashSessionToken(token));
+      void deleteSessionInDb(token).catch((err) => logDbWriteError('session delete', err));
+      persistStore();
+    }
+    clearPersistentSessionCookie(res, req);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/account/sessions', (req, res) => {
+    const token = extractBearerToken(req);
+    const session = getSessionByToken(token);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return;
+    }
+    let count = 0;
+    let oldestAt = session.createdAt;
+    for (const s of sessionsByHash.values()) {
+      if (s.userId === session.userId) {
+        count += 1;
+        if (s.createdAt < oldestAt) oldestAt = s.createdAt;
+      }
+    }
+    res.json({
+      ok: true,
+      activeCount: Math.max(1, count),
+      currentStartedAt: session.createdAt,
+      oldestStartedAt: oldestAt,
+    });
+  });
+
+  app.post('/api/account/sessions/revoke-others', (req, res) => {
+    const token = extractBearerToken(req);
+    const session = getSessionByToken(token);
+    if (!token || !session) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return;
+    }
+    const keepHash = hashSessionToken(token);
+    let revoked = 0;
+    for (const [tok, sess] of sessions.entries()) {
+      if (sess.userId === session.userId && tok !== token) {
+        sessions.delete(tok);
+        void deleteSessionInDb(tok).catch((err) => logDbWriteError('session delete', err));
+        revoked += 1;
+      }
+    }
+    for (const [hash, sess] of sessionsByHash.entries()) {
+      if (sess.userId === session.userId && hash !== keepHash) {
+        sessionsByHash.delete(hash);
+      }
+    }
+    persistStore();
+    res.json({ ok: true, revokedCount: revoked, activeCount: 1 });
+  });
+
+  app.patch('/api/account/profile', (req, res) => {
+    const token = extractBearerToken(req);
+    const session = getSessionByToken(token);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return;
+    }
+    const account = accountsById.get(session.userId);
+    if (!account) {
+      res.status(404).json({ ok: false, error: 'Conta não encontrada.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      name?: unknown;
+      bio?: unknown;
+      avatarUrl?: unknown;
+      accentColor?: unknown;
+    };
+    if (typeof body.name === 'string' && body.name.trim()) {
+      account.profile.name = body.name.trim().slice(0, 60);
+    }
+    if (typeof body.bio === 'string') {
+      account.profile.bio = body.bio.trim().slice(0, 220);
+    }
+    if (typeof body.avatarUrl === 'string') {
+      const val = body.avatarUrl.trim();
+      if (!val || isSafeServerGroupImageUrl(val)) {
+        account.profile.avatarUrl = val;
+      }
+    }
+    if (typeof body.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accentColor)) {
+      account.profile.accentColor = body.accentColor;
+    }
+    account.updatedAt = Date.now();
+    accountsById.set(account.userId, account);
+    globalDirectory.set(account.profile.id, account.profile);
+    syncAccountToDb(account);
+    persistStore();
+    broadcastProfileUpdate(account.profile);
+    res.json({ ok: true, account: sanitizeAccountForClient(account) });
+  });
+
+  app.patch('/api/account/preferences', (req, res) => {
+    const token = extractBearerToken(req);
+    const session = getSessionByToken(token);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return;
+    }
+    const account = accountsById.get(session.userId);
+    if (!account) {
+      res.status(404).json({ ok: false, error: 'Conta não encontrada.' });
+      return;
+    }
+    const incoming = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const prevSettings = (account.settings || {}) as Record<string, unknown>;
+    const prevCloudPrefs =
+      prevSettings.__cloudPrefs && typeof prevSettings.__cloudPrefs === 'object'
+        ? (prevSettings.__cloudPrefs as Record<string, unknown>)
+        : {};
+    const nextCloudPrefs = { ...prevCloudPrefs, ...incoming };
+    account.settings = {
+      ...(account.settings || {}),
+      __cloudPrefs: nextCloudPrefs,
+    } as Partial<AccountSettings>;
+    account.updatedAt = Date.now();
+    accountsById.set(account.userId, account);
+    syncAccountToDb(account);
+    persistStore();
+    res.json({ ok: true, preferences: nextCloudPrefs, account: sanitizeAccountForClient(account) });
   });
 
   app.post('/api/auth/password', async (req, res) => {

@@ -1,38 +1,35 @@
 <!doctype html>
-<html lang="pt-BR" class="antialiased">
+<html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#0f172a" />
+    <title>Pappo Nuvem — Cofre Permanente de 2 TB</title>
+    <meta
+      name="description"
+      content="Pappo Nuvem — Plataforma de armazenamento permanente de 2 TB para arquivos, imagens, vídeos, PDFs e notas com verificação de integridade, compartilhamento modular e PWA instalável."
+    />
+    <meta property="og:title" content="Pappo Nuvem — Cofre Permanente de 2 TB" />
+    <meta
+      property="og:description"
+      content="Preserve seus arquivos para sempre na nuvem com proteção no banco de dados, ID único (USR-...), visualização instantânea e acesso seguro no PC e celular."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#1D4ED8" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Pappo Nuvem" />
-    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <title>Pappo Nuvem — Armazenamento de 2 TB</title>
-    <meta name="description" content="Pappo Nuvem — Seu espaço pessoal de 2 TB para guardar arquivos, imagens, vídeos, PDFs e notas com organização em pastas, ID único e compartilhamento seguro." />
-    <meta property="og:title" content="Pappo Nuvem — Armazenamento de 2 TB" />
-    <meta property="og:description" content="Seu espaço pessoal de 2 TB para guardar arquivos, imagens, vídeos, PDFs e notas com segurança e rapidez." />
-    <script>
-      (function () {
-        try {
-          var s = JSON.parse(localStorage.getItem('pappo-cloud-prefs') || '{}');
-          var theme = s.theme === 'dark' ? 'dark' : 'light';
-          document.documentElement.setAttribute('data-theme', theme);
-          if (theme === 'dark') document.documentElement.classList.add('dark');
-          else document.documentElement.classList.remove('dark');
-        } catch (e) {}
-      })();
-    </script>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>
-  <body class="bg-background text-foreground selection:bg-primary/15">
+  <body class="bg-[#F8F9FB] text-[#0F172A] antialiased selection:bg-[#1D4ED8]/15 selection:text-[#0F172A]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

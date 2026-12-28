@@ -16,6 +16,7 @@ export const CLOUD_CATEGORY_LABELS: Record<CloudFileCategory, string> = {
   pdf: 'PDF',
   text: 'Textos',
   audio: 'Áudio',
+  code: 'Código',
   archive: 'Compactados',
   other: 'Outros',
 };
@@ -26,6 +27,7 @@ export const CLOUD_CATEGORY_COLORS: Record<CloudFileCategory, string> = {
   pdf: '#dc2626',
   text: '#0d9488',
   audio: '#d97706',
+  code: '#4f46e5',
   archive: '#475569',
   other: '#64748b',
 };
@@ -40,6 +42,7 @@ export function createEmptyCategoryBreakdown(): Record<
     pdf: { bytes: 0, count: 0 },
     text: { bytes: 0, count: 0 },
     audio: { bytes: 0, count: 0 },
+    code: { bytes: 0, count: 0 },
     archive: { bytes: 0, count: 0 },
     other: { bytes: 0, count: 0 },
   };
@@ -299,12 +302,17 @@ export function computeStorageSummary(
   return {
     quotaBytes,
     usedBytes,
+    encodedBytes: usedBytes,
+    savedBytes: 0,
     trashBytes,
     freeBytes,
     usedPercent,
     fileCount,
     folderCount,
     trashCount,
+    shareCount: 0,
+    totalViews: 0,
+    totalDownloads: 0,
     byCategory,
   };
 }
